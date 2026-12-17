@@ -2,92 +2,20 @@ import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput } from '@/lib/content-filter';
-import OpenAI from 'openai';
+import { getAiClient } from '@/lib/aiClient';
+import { VISION_SYSTEM_PROMPT, parseVisionAnalysis } from '@/lib/visionAnalyze';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-const client = new OpenAI({
-  apiKey: process.env.ZHIPUAI_API_KEY,
-  baseURL: process.env.ZHIPUAI_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4',
-});
+const client = getAiClient();
 
 const MODEL = 'glm-4v-flash';
 const IMAGE_PREFIX = /^data:image\/(png|jpeg|webp);base64,/;
 /** data URL 中 base64 部分上限：约 4MB 原始图片 */
 const MAX_BASE64_CHARS = 5_600_000;
 const POEM_LIMIT = 6;
-
-/**
- * F5 以图搜诗：GLM-4V 识别画面意象 → 到 poem_imagery 反查意境相近诗篇。
- * 只依据库内真实意象关联返回诗篇，不生成/编造诗篇。
- */
-const SYSTEM_PROMPT = `你是古典诗词意象识别助手。只依据画面中真实可见的内容作答，严禁编造诗篇、诗句或作者。
-只输出一个严格 JSON 对象，不要输出 Markdown 代码块、解释或任何多余文字：
-{"imagery":["月","舟"],"mood":"清冷孤寂","scene":"月下一叶孤舟漂于江面","keywords":["夜江","孤舟","月色"]}
-字段要求：
-- imagery：画面中可见的古典诗词常见意象，每项 1-2 个汉字，最多 6 个，按显著程度排序；画面中确实没有时给空数组。
-- mood：整体情绪氛围，不超过 8 个汉字。
-- scene：一句话描述画面内容，不超过 30 个汉字。
-- keywords：辅助检索关键词，最多 4 个，每个不超过 6 个汉字。`;
-
-interface Analysis {
-  imagery: string[];
-  mood: string;
-  scene: string;
-  keywords: string[];
-}
-
-function textOf(v: unknown, max: number): string {
-  return typeof v === 'string' ? v.trim().slice(0, max) : '';
-}
-
-/** 剥离 ```json 代码围栏并宽松定位首个 JSON 对象，解析失败返回 null */
-function parseAnalysis(raw: string): Analysis | null {
-  let s = (raw || '').trim();
-  s = s.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
-  const start = s.indexOf('{');
-  const end = s.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-
-  let obj: unknown;
-  try {
-    obj = JSON.parse(s.slice(start, end + 1));
-  } catch {
-    return null;
-  }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-  const o = obj as Record<string, unknown>;
-
-  const imagery = Array.isArray(o.imagery)
-    ? [...new Set(
-        o.imagery
-          .filter((x): x is string => typeof x === 'string')
-          .map((x) => x.replace(/[《》〈〉「」『』，。、；：！？\s]/g, ''))
-          .filter((x) => /^[\u4e00-\u9fa5]{1,2}$/.test(x)),
-      )].slice(0, 6)
-    : [];
-  const keywords = Array.isArray(o.keywords)
-    ? [...new Set(
-        o.keywords
-          .filter((x): x is string => typeof x === 'string')
-          .map((x) => x.replace(/[《》〈〉「」『』，。、；：！？\s]/g, ''))
-          .filter((x) => x.length > 0),
-      )].slice(0, 4).map((x) => x.slice(0, 6))
-    : [];
-
-  const analysis: Analysis = {
-    imagery,
-    mood: textOf(o.mood, 12),
-    scene: textOf(o.scene, 40),
-    keywords,
-  };
-  // 模型未按约定字段作答（如返回说明性文字）视为解析失败；
-  // 字段齐全但内容为空（画面中确无意象）则保留为空结果，由前端明确提示。
-  if (!['imagery', 'mood', 'scene', 'keywords'].some((k) => k in o)) return null;
-  return analysis;
-}
 
 /** 从 paragraphs_simp 取前两句，服务端截断 */
 function excerptOf(val: unknown, limit = 60): string {
@@ -158,7 +86,7 @@ export async function POST(req: Request) {
     const resp = await client.chat.completions.create({
       model: MODEL,
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: VISION_SYSTEM_PROMPT },
         {
           role: 'user',
           content: [
@@ -176,7 +104,7 @@ export async function POST(req: Request) {
     return Response.json({ error: '识图服务暂时不可用，请稍后重试' }, { status: 502 });
   }
 
-  const analysis = parseAnalysis(raw);
+  const analysis = parseVisionAnalysis(raw);
   if (!analysis) {
     console.error('vision parse failed', raw.slice(0, 200));
     return Response.json({ error: '未能识别画面内容，请换一张更清晰的图片重试' }, { status: 502 });

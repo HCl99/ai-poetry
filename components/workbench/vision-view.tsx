@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { AlertCircle, ArrowRight, Eye, ImagePlus, RotateCcw, Search, Sparkles, UploadCloud } from 'lucide-react';
 import { useToast, Toast } from '@/components/toast';
 import { AiBadge } from '@/components/ai-badge';
+import { compressImage, IMAGE_ACCEPT, IMAGE_MAX_BYTES } from '@/lib/browserImage';
 
 interface Analysis {
   imagery: string[];
@@ -26,9 +27,6 @@ interface MatchedPoem {
   /** 命中意象两两共现权重之和（排序依据之一） */
   coocScore?: number;
 }
-
-const ACCEPT = ['image/png', 'image/jpeg', 'image/webp'];
-const MAX_BYTES = 4 * 1024 * 1024;
 
 const EXAMPLES = ['月下江面与一叶孤舟', '雨后青山云雾缭绕', '雪中寒梅数枝', '春日柳岸飞燕'];
 
@@ -66,23 +64,18 @@ export function VisionView() {
   }
 
   async function readFile(file: File) {
-    if (!ACCEPT.includes(file.type)) {
+    if (!IMAGE_ACCEPT.includes(file.type)) {
       setError('仅支持 PNG / JPEG / WebP 格式的图片，请重新选择');
       show('图片格式不支持');
       return;
     }
-    if (file.size > MAX_BYTES) {
+    if (file.size > IMAGE_MAX_BYTES) {
       setError('图片超过 4MB，请压缩后再上传');
       show('图片过大');
       return;
     }
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const fr = new FileReader();
-        fr.onload = () => resolve(String(fr.result || ''));
-        fr.onerror = () => reject(new Error('读取失败'));
-        fr.readAsDataURL(file);
-      });
+      const dataUrl = await compressImage(file);
       if (!/^data:image\/(png|jpeg|webp);base64,/.test(dataUrl)) {
         setError('图片读取失败，请换一张图片重试');
         return;

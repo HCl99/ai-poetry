@@ -5,6 +5,7 @@
 
 # next.js
 /.next/
+/.next-stale-*/
 /out/
 
 # production
@@ -38,9 +39,24 @@ __pycache__/
 
 scripts/_shots/
 
-# 向量库二进制缓存（由 npm run vectors:export 生成，体积大不入库）
+# 大数据产物（由 mysqldump / npm run vectors:export 生成，体积大不入库）
+/data/ai_poetry.sql
 /data/vectors.bin
 /data/vectors.meta.json
 
+# 本地验证临时日志
+.build-verify.log
+
 # AI 生成图本地落盘（运行期产物）
 /public/creations/
+
+# Playwright：登录态、报告与失败产物
+/e2e/.auth/
+/playwright-report/
+/test-results/
+
+# 运行期日志与截图（本地调试产物，不入库）
+/run.log
+/run.err.log
+/.share/
+/.screenshots/

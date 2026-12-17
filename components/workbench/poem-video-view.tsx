@@ -1,0 +1,980 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Clapperboard, Download, Film, Image as ImageIcon, Loader2, RotateCcw } from 'lucide-react';
+import { useToast, Toast } from '@/components/toast';
+import fixWebmDuration from 'fix-webm-duration';
+import { PoemPicker, type PoemItem } from './poem-picker';
+import { buildTimeline, fitTimelineToAudio, lineOpacity, splitPoemLines, type VideoTimeline } from '@/lib/poemVideo';
+import { VOICE_PRESETS } from '@/lib/voice-presets';
+
+/** 竖屏 9:16，适配手机端直接分享 */
+const W = 720;
+const H = 1280;
+const FONT_BRUSH = '"Ma Shan Zheng", "KaiTi", "STKaiti", serif';
+const FONT_UI = 'system-ui, "Microsoft YaHei", "PingFang SC", sans-serif';
+/** 画面最多容纳 8 列诗句，超出部分提示用户换短篇 */
+const MAX_LINES = 8;
+
+interface Meta {
+  title: string;
+  author: string;
+}
+
+/** 一条 AI 分镜片段：video 元素只用于逐帧画进 Canvas，不直接展示 */
+interface Clip {
+  el: HTMLVideoElement;
+  dur: number;
+}
+
+/** 全诗理解 + 分镜脚本：所有镜头共用同一人物与环境，避免逐句各拍各的 */
+interface Storyboard {
+  theme: string;
+  setting: string;
+  time: string;
+  season: string;
+  weather: string;
+  characters: string;
+  palette: string;
+  shots: { line: string; shot: string }[];
+}
+
+const VOICE_KEYS = Object.keys(VOICE_PRESETS) as (keyof typeof VOICE_PRESETS)[];
+
+export function PoemVideoView() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const bgRef = useRef<HTMLImageElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const previewRef = useRef<() => void>(() => {});
+  const videoUrlRef = useRef('');
+  /** 录制期间禁止预览重绘，避免中途换诗把画面画花 */
+  const busyRef = useRef(false);
+  /** AI 分镜片段与已生成片段对应的诗句指纹，避免重复花钱重生成 */
+  const clipsRef = useRef<Clip[]>([]);
+  const clipsKeyRef = useRef('');
+  const activeClipRef = useRef(-1);
+  /** 实际录制出的容器格式：优先 MP4（浏览器支持时），否则 WebM */
+  const exportExtRef = useRef<'webm' | 'mp4'>('webm');
+
+  const [mode, setMode] = useState<'poem' | 'custom'>('poem');
+  const [source, setSource] = useState<'ai' | 'canvas'>('ai');
+  const [selected, setSelected] = useState<PoemItem | null>(null);
+  const [custom, setCustom] = useState('');
+  const [voiceKey, setVoiceKey] = useState<keyof typeof VOICE_PRESETS>('narrator');
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [aiStage, setAiStage] = useState('');
+  const [error, setError] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
+  const [durationMs, setDurationMs] = useState(0);
+  const [notice, setNotice] = useState('');
+  const [hasClips, setHasClips] = useState(false);
+  const [storyboard, setStoryboard] = useState<Storyboard | null>(null);
+  const [showSubtitle, setShowSubtitle] = useState(true);
+  const { msg, show } = useToast();
+
+  const rawText = mode === 'poem' ? (selected?.lines || []).join('\n') : custom;
+  const lines = splitPoemLines(rawText, MAX_LINES);
+  /** AI 分镜按句计费与耗时，最多取 4 句 */
+  const aiLines = lines.slice(0, 4);
+  const meta: Meta = {
+    title: mode === 'poem' ? selected?.title || '诗词动画' : '诗词动画',
+    author:
+      mode === 'poem' && selected
+        ? `${selected.dynasty} · ${selected.author}`
+        : '墨韵诗心 · 自选题句',
+  };
+
+  /* ---- 画面绘制：给定时刻 t，按时间轴画出背景、题名与逐字落墨的诗句 ---- */
+  function paintFrame(t: number, tl: VideoTimeline, m: Meta) {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#F3EFE6';
+    ctx.fillRect(0, 0, W, H);
+
+    const ratio = tl.totalMs > 0 ? Math.min(1, t / tl.totalMs) : 0;
+    const bg = bgRef.current;
+    if (bg) {
+      // 缓慢推近：让静态水墨底图有轻微呼吸感
+      const scale = Math.max(W / bg.width, H / bg.height) * (1.1 - 0.1 * ratio);
+      const dw = bg.width * scale;
+      const dh = bg.height * scale;
+      ctx.drawImage(bg, (W - dw) / 2, (H - dh) / 2 + ratio * 24, dw, dh);
+    }
+
+    // 宣纸蒙层：保证文字对比度，同时保留底下山水
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, 'rgba(246,242,233,0.74)');
+    g.addColorStop(0.45, 'rgba(246,242,233,0.56)');
+    g.addColorStop(1, 'rgba(240,235,224,0.8)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.strokeStyle = 'rgba(120,108,90,0.26)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(26, 26, W - 52, H - 52);
+
+    // 题名与作者：片头淡入
+    ctx.textAlign = 'center';
+    ctx.globalAlpha = Math.min(1, t / 700);
+    ctx.fillStyle = '#26241F';
+    ctx.font = `600 46px ${FONT_BRUSH}`;
+    ctx.fillText(metaText(m.title), W / 2, 132);
+    if (m.author) {
+      ctx.font = `24px ${FONT_UI}`;
+      ctx.fillStyle = 'rgba(94,86,73,0.88)';
+      ctx.fillText(m.author, W / 2, 180);
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(120,108,90,0.22)';
+    ctx.beginPath();
+    ctx.moveTo(W / 2 - 60, 204);
+    ctx.lineTo(W / 2 + 60, 204);
+    ctx.stroke();
+
+    // 竖排诗句：从右往左逐列，逐字淡入
+    const n = Math.max(1, tl.lines.length);
+    const colGap = Math.min(84, (W - 190) / n);
+    const startX = W - 70 - colGap / 2;
+    const topY = 272;
+    const baseStep = 56;
+    const bottom = H - 170;
+    ctx.font = `40px ${FONT_BRUSH}`;
+    tl.lines.forEach((seg, i) => {
+      const alpha = lineOpacity(seg, t);
+      if (alpha <= 0.01) return;
+      const x = startX - i * colGap;
+      const chars = [...seg.text];
+      const step = chars.length > 7 ? Math.max(30, (bottom - topY) / chars.length) : baseStep;
+      chars.forEach((ch, j) => {
+        const perChar = Math.min(1, Math.max(0, (t - seg.start - j * 18) / 380));
+        if (perChar <= 0) return;
+        ctx.globalAlpha = alpha * perChar;
+        ctx.fillStyle = alpha >= 1 ? '#24221D' : 'rgba(58,54,46,0.94)';
+        ctx.fillText(ch, x, topY + j * step);
+      });
+    });
+    ctx.globalAlpha = 1;
+
+    // 片尾落款：印章淡入
+    const sealStart = tl.totalMs - 800;
+    if (t >= sealStart) {
+      const a = Math.min(1, (t - sealStart) / 500);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = '#9E4B3F';
+      const sx = W - 132;
+      const sy = H - 190;
+      ctx.fillRect(sx, sy, 64, 64);
+      ctx.fillStyle = '#F6F2E9';
+      ctx.font = `22px ${FONT_BRUSH}`;
+      ctx.fillText('墨', sx + 32, sy + 28);
+      ctx.fillText('韵', sx + 32, sy + 54);
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = '#5E5649';
+    ctx.font = `18px ${FONT_UI}`;
+    ctx.fillText('墨韵诗心 · AI 诗词动画', W / 2, H - 64);
+    ctx.globalAlpha = 1;
+  }
+
+  /** AI 分镜时间轴：每句一段，片段不足 5 秒时按 5 秒铺满，保证镜头不闪 */
+  function aiTimeline(texts: string[], clips: Clip[]): VideoTimeline {
+    const introMs = 2600;
+    const tailMs = 1400;
+    let t = introMs;
+    const segs = texts.map((text, i) => {
+      const dur = Math.max(5000, Math.round((clips[i]?.dur || 5) * 1000));
+      const seg = { text, start: t, end: t + dur };
+      t += dur;
+      return seg;
+    });
+    return { introMs, tailMs, lines: segs, totalMs: t + tailMs };
+  }
+
+  function clearClips() {
+    clipsRef.current.forEach((c) => {
+      c.el.pause();
+      c.el.removeAttribute('src');
+      c.el.load();
+    });
+    clipsRef.current = [];
+    clipsKeyRef.current = '';
+    activeClipRef.current = -1;
+    setHasClips(false);
+  }
+
+  /** 把片段换成可绘制元素：必须同源（服务端已落盘），跨域会污染 Canvas 导致录屏失败 */
+  function loadClip(url: string): Promise<Clip> {
+    return new Promise((resolve, reject) => {
+      const el = document.createElement('video');
+      if (/^https?:/i.test(url)) el.crossOrigin = 'anonymous';
+      el.src = url;
+      el.muted = true;
+      el.loop = true;
+      el.playsInline = true;
+      el.preload = 'auto';
+      const timer = setTimeout(() => reject(new Error('分镜片段加载超时，请重试')), 40_000);
+      el.onloadeddata = () => {
+        clearTimeout(timer);
+        resolve({ el, dur: el.duration || 5 });
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('分镜片段加载失败，请重试'));
+      };
+      el.load();
+    });
+  }
+
+  /** AI 画面合成：视频铺满画布（缓慢推近）+ 镜头间纸色叠化 + 题名 + 可选字幕 */
+  function paintAiFrame(t: number, tl: VideoTimeline, clips: Clip[], m: Meta, play = true, showSub = true) {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#14120F';
+    ctx.fillRect(0, 0, W, H);
+
+    // 当前句对应的镜头；片头归第一镜，片尾定格最后一镜
+    const n = tl.lines.length;
+    let idx = -1;
+    for (let i = 0; i < n; i++) {
+      if (t >= tl.lines[i].start && t <= tl.lines[i].end) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) idx = t < tl.introMs ? 0 : n - 1;
+    const seg = tl.lines[Math.max(0, idx)];
+    const p = seg ? Math.min(1, Math.max(0, (t - seg.start) / Math.max(1, seg.end - seg.start))) : 1;
+    const clip = clips[idx];
+
+    if (clip && clip.el.readyState >= 2) {
+      const vw = clip.el.videoWidth || 960;
+      const vh = clip.el.videoHeight || 1280;
+      // 第二层运动：在片段自身运动之上再缓慢推近+横移，避免长镜头看着像静帧
+      const zoom = 1.05 + 0.07 * p;
+      const scale = Math.max(W / vw, H / vh) * zoom;
+      const dw = vw * scale;
+      const dh = vh * scale;
+      const dx = (W - dw) / 2 + (p - 0.5) * 28;
+      const dy = (H - dh) / 2 - (p - 0.5) * 18;
+      ctx.drawImage(clip.el, dx, dy, dw, dh);
+    } else {
+      const g0 = ctx.createLinearGradient(0, 0, 0, H);
+      g0.addColorStop(0, '#3A3833');
+      g0.addColorStop(1, '#171512');
+      ctx.fillStyle = g0;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // 镜头切换：只让当前片段播放，其余暂停
+    if (idx !== activeClipRef.current) {
+      clips.forEach((c, i) => {
+        if (i !== idx) c.el.pause();
+      });
+      if (clip) {
+        try {
+          clip.el.currentTime = 0;
+        } catch {
+          /* 元数据未就绪时忽略 */
+        }
+        if (play) void clip.el.play().catch(() => {});
+        else clip.el.pause();
+        activeClipRef.current = idx;
+      }
+    }
+
+    // 镜头间转场：前 380ms 从纸色淡入、后 380ms 淡出到纸色，形成水墨叠化
+    const sinceStart = seg ? t - seg.start : 9999;
+    const toEnd = seg ? seg.end - t : 9999;
+    let veil = 0;
+    if (sinceStart < 380) veil = 1 - Math.max(0, sinceStart) / 380;
+    if (toEnd < 380) veil = Math.max(veil, 1 - Math.max(0, toEnd) / 380);
+    if (veil > 0) {
+      ctx.globalAlpha = Math.min(0.94, veil);
+      ctx.fillStyle = '#EDE7DA';
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = 1;
+    }
+
+    // 上下宣纸带：保证题名与字幕可读，同时保留画面
+    const top = ctx.createLinearGradient(0, 0, 0, 300);
+    top.addColorStop(0, 'rgba(246,242,233,0.9)');
+    top.addColorStop(1, 'rgba(246,242,233,0)');
+    ctx.fillStyle = top;
+    ctx.fillRect(0, 0, W, 300);
+
+    const bottom = ctx.createLinearGradient(0, H - 420, 0, H);
+    bottom.addColorStop(0, 'rgba(246,242,233,0)');
+    bottom.addColorStop(0.45, 'rgba(246,242,233,0.72)');
+    bottom.addColorStop(1, 'rgba(246,242,233,0.94)');
+    ctx.fillStyle = bottom;
+    ctx.fillRect(0, H - 420, W, 420);
+
+    // 题名
+    ctx.textAlign = 'center';
+    ctx.globalAlpha = Math.min(1, t / 600);
+    ctx.fillStyle = '#26241F';
+    ctx.font = `600 44px ${FONT_BRUSH}`;
+    ctx.fillText(metaText(m.title), W / 2, 118);
+    if (m.author) {
+      ctx.font = `22px ${FONT_UI}`;
+      ctx.fillStyle = 'rgba(74,66,55,0.9)';
+      ctx.fillText(m.author, W / 2, 162);
+    }
+    ctx.globalAlpha = 1;
+
+    // AI 标识：如实告知观众画面由模型生成
+    ctx.font = `16px ${FONT_UI}`;
+    ctx.fillStyle = 'rgba(74,66,55,0.55)';
+    ctx.textAlign = 'right';
+    ctx.fillText('AI 分镜 · CogVideoX', W - 40, 196);
+    ctx.textAlign = 'center';
+
+    // 当前句字幕：逐字淡入（可关闭，让画面回到主体）
+    if (showSub && seg) {
+      const chars = [...seg.text];
+      const fs = 46;
+      const step = Math.min(64, (W - 120) / Math.max(1, chars.length));
+      const startX = W / 2 - ((chars.length - 1) * step) / 2;
+      ctx.font = `500 ${fs}px ${FONT_BRUSH}`;
+      chars.forEach((ch, j) => {
+        const a = Math.min(1, Math.max(0, (t - seg.start - j * 40) / 360));
+        if (a <= 0) return;
+        ctx.globalAlpha = a;
+        ctx.fillStyle = '#24221D';
+        ctx.fillText(ch, startX + j * step, H - 210);
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.fillStyle = 'rgba(74,66,55,0.55)';
+    ctx.font = `18px ${FONT_UI}`;
+    ctx.fillText('墨韵诗心 · AI 诗词短片', W / 2, H - 84);
+  }
+
+  /** 标题过长时截断，避免压出画面 */
+  function metaText(t: string) {
+    return [...(t || '诗词动画')].slice(0, 10).join('');
+  }
+
+  function paintPreview() {
+    if (busyRef.current) return;
+    // 已有 AI 分镜时，预览直接画第一镜的首帧
+    if (source === 'ai' && clipsRef.current.length) {
+      const clips = clipsRef.current;
+      const tl = aiTimeline(lines.slice(0, clips.length), clips);
+      paintAiFrame(tl.introMs + 260, tl, clips, meta, false, showSubtitle);
+      return;
+    }
+    const tl = buildTimeline(lines);
+    if (!tl.lines.length) {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (canvas && ctx) {
+        ctx.fillStyle = '#F3EFE6';
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = 'rgba(94,86,73,0.6)';
+        ctx.font = `28px ${FONT_UI}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(source === 'ai' ? 'AI 分镜生成后会在这里合成' : '选择诗篇后，这里会显示动画画面', W / 2, H / 2);
+      }
+      return;
+    }
+    paintFrame(tl.totalMs, tl, meta);
+  }
+
+  // 底图与字体都就绪后再重绘一次，避免首帧用过回退字体
+  useEffect(() => {
+    const img = new Image();
+    img.onload = () => {
+      bgRef.current = img;
+      previewRef.current();
+    };
+    img.src = '/ink-mountain.jpg';
+    void document.fonts?.ready.then(() => previewRef.current());
+  }, []);
+
+  useEffect(() => {
+    previewRef.current = paintPreview;
+  });
+
+  useEffect(() => {
+    paintPreview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, custom, mode, source, hasClips, showSubtitle]);
+
+  // 卸载时清理动画帧、媒体轨道与音频上下文
+  useEffect(
+    () => () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      void audioCtxRef.current?.close().catch(() => {});
+      if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
+    },
+    [],
+  );
+
+  async function ensureFont() {
+    try {
+      await document.fonts.load(`40px "Ma Shan Zheng"`, '诗词墨韵');
+      await document.fonts.ready;
+    } catch {
+      /* 字体接口不可用时回退楷体，不阻断录制 */
+    }
+  }
+
+  /** 只把底图加载完成作为录制前置条件；失败则用纯色背景继续 */
+  function waitBackground(): Promise<void> {
+    if (bgRef.current) return Promise.resolve();
+    return new Promise((resolve) => {
+      const img = new Image();
+      const done = () => resolve();
+      img.onload = () => {
+        bgRef.current = img;
+        done();
+      };
+      img.onerror = done;
+      img.src = '/ink-mountain.jpg';
+      setTimeout(done, 3000);
+    });
+  }
+
+  function runAnimation(tl: VideoTimeline, draw: (t: number) => void): Promise<void> {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      let last = 0;
+      const step = () => {
+        const t = Math.min(performance.now() - t0, tl.totalMs);
+        draw(t);
+        const p = tl.totalMs ? t / tl.totalMs : 1;
+        // 进度条每 2% 更新一次即可，避免 30fps 触发整页重渲染
+        if (p - last >= 0.02 || p >= 1) {
+          last = p;
+          setProgress(p);
+        }
+        if (t >= tl.totalMs) {
+          resolve();
+          return;
+        }
+        rafRef.current = requestAnimationFrame(step);
+      };
+      rafRef.current = requestAnimationFrame(step);
+    });
+  }
+
+  async function generate() {
+    if (busy || !lines.length) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    setProgress(0);
+    if (videoUrlRef.current) {
+      URL.revokeObjectURL(videoUrlRef.current);
+      videoUrlRef.current = '';
+      setVideoUrl('');
+    }
+
+    try {
+      if (typeof MediaRecorder === 'undefined') {
+        throw new Error('当前浏览器不支持视频录制，请使用 Chrome 或 Edge 打开本页');
+      }
+      await ensureFont();
+      await waitBackground();
+
+      const canvas = canvasRef.current;
+      if (!canvas) throw new Error('画布初始化失败，请刷新页面重试');
+
+      // 0) AI 分镜：逐句生成短视频片段；同一首诗已生成过则直接复用，避免重复计费
+      const useLines = source === 'ai' ? aiLines : lines;
+      let clips: Clip[] = [];
+      let tl: VideoTimeline;
+      if (source === 'ai') {
+        // 先由全诗生成一份分镜脚本：统一人物、地点、天气与色调，再逐句拍
+        const sbResp = await fetch('/api/poem-video/storyboard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: meta.title,
+            author: mode === 'poem' && selected ? selected.author : '',
+            dynasty: mode === 'poem' && selected ? selected.dynasty : '',
+            lines: useLines,
+          }),
+        });
+        const sb = await sbResp.json().catch(() => ({}));
+        if (!sbResp.ok || !Array.isArray(sb.shots)) throw new Error(sb.error || '分镜生成失败，请重试');
+        setStoryboard(sb as Storyboard);
+        const anchor = [
+          sb.setting,
+          sb.time && `时辰：${sb.time}`,
+          sb.season && `季节：${sb.season}`,
+          sb.weather && `天气：${sb.weather}`,
+          sb.characters && `固定人物：${sb.characters}`,
+          sb.palette && `色调：${sb.palette}`,
+        ]
+          .filter(Boolean)
+          .join('；');
+
+        const key = `${meta.title}|${meta.author}|${useLines.join('|')}|${sb.shots.map((s: any) => s.shot).join('|')}`;
+        if (clipsKeyRef.current !== key || !clipsRef.current.length) {
+          clearClips();
+          const urls: string[] = [];
+          for (let i = 0; i < useLines.length; i++) {
+            setAiStage(`第 ${i + 1}/${useLines.length} 句 · AI 正在拍摄分镜（约 1 分钟）`);
+            setProgress((i / useLines.length) * 50);
+            const r = await fetch('/api/poem-video', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                line: useLines[i],
+                shot: sb.shots[i]?.shot || '',
+                anchor,
+                title: meta.title,
+                author: meta.author,
+              }),
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || 'AI 画面生成失败，请稍后重试');
+            if (d.cached) setNotice('已复用该句此前生成的分镜画面，本次未重复生成');
+            urls.push(d.url);
+            setProgress(((i + 1) / useLines.length) * 50);
+          }
+          setAiStage('正在加载分镜片段…');
+          for (const u of urls) clipsRef.current.push(await loadClip(u));
+          clipsKeyRef.current = key;
+          setHasClips(true);
+        }
+        clips = clipsRef.current;
+        tl = aiTimeline(useLines, clips);
+        setAiStage('正在合成字幕与配音…');
+      } else {
+        tl = buildTimeline(lines);
+      }
+
+      // 1) 先配音：拿到音频真实时长后再排时间轴，让画面与朗读对齐
+      const preset = VOICE_PRESETS[voiceKey] || VOICE_PRESETS.narrator;
+      let audio: AudioBuffer | null = null;
+      let audioCtx: AudioContext | null = null;
+      const ttsText = useLines.join('');
+      try {
+        const r = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: ttsText, voice: preset.voice, rate: preset.rate, pitch: preset.pitch, volume: preset.volume }),
+        });
+        if (!r.ok) throw new Error('tts unavailable');
+        const buf = await r.arrayBuffer();
+        const Ctor = window.AudioContext || (window as any).webkitAudioContext;
+        audioCtx = new Ctor();
+        // 浏览器可能把自动播放策略下的上下文置为 suspended，录进去会没声音
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        audio = await audioCtx.decodeAudioData(buf.slice(0));
+        tl = fitTimelineToAudio(tl, audio.duration * 1000);
+      } catch {
+        setNotice((prev) => prev || '本地配音服务未启动，本次生成无声动画（不影响画面与下载）');
+      }
+      audioCtxRef.current = audioCtx;
+
+      // 2) 画面流 + 音轨合成
+      const stream = canvas.captureStream(30);
+      streamRef.current = stream;
+      let audioSource: AudioBufferSourceNode | null = null;
+      if (audio && audioCtx) {
+        const dest = audioCtx.createMediaStreamDestination();
+        audioSource = audioCtx.createBufferSource();
+        audioSource.buffer = audio;
+        audioSource.connect(dest);
+        audioSource.connect(audioCtx.destination);
+        dest.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
+      }
+
+      // MP4 兼容性最好，浏览器支持时优先录制 MP4；不支持则退回 WebM
+      const mime = [
+        'video/mp4;codecs=avc1.42E01E',
+        'video/mp4',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+      ].find((m) => MediaRecorder.isTypeSupported(m));
+      if (!mime) throw new Error('当前浏览器不支持视频录制，请更换 Chrome / Edge');
+      exportExtRef.current = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+
+      const chunks: Blob[] = [];
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_000_000 });
+      const stopped = new Promise<Blob>((resolve) => {
+        rec.onstop = () => resolve(new Blob(chunks, { type: mime }));
+      });
+      rec.ondataavailable = (e) => {
+        if (e.data.size) chunks.push(e.data);
+      };
+
+      // 3) 开录：先画一帧再开录制，避免首帧黑屏
+      activeClipRef.current = -1;
+      const draw =
+        source === 'ai'
+          ? (t: number) => paintAiFrame(t, tl, clips, meta, true, showSubtitle)
+          : (t: number) => paintFrame(t, tl, meta);
+      draw(0);
+      rec.start(200);
+      if (audioSource && audioCtx) {
+        const delay = Math.max(0, (tl.introMs - 500) / 1000);
+        audioSource.start(audioCtx.currentTime + delay);
+      }
+      await runAnimation(tl, draw);
+      await new Promise((r) => setTimeout(r, 260));
+      rec.stop();
+      const raw = await stopped;
+      // MediaRecorder 产出的 WebM 不带时长元数据，播放器会显示 0:00 且无法拖动；
+      // 这里按实际时间轴补写 duration，导出文件在剪辑软件/播放器里可直接定位（MP4 自带时长，无需处理）
+      const blob =
+        exportExtRef.current === 'webm'
+          ? await fixWebmDuration(raw, tl.totalMs, { logger: false }).catch(() => raw)
+          : raw;
+      const url = URL.createObjectURL(blob);
+      videoUrlRef.current = url;
+      setVideoUrl(url);
+      setDurationMs(tl.totalMs);
+      show('动画已生成');
+    } catch (e: any) {
+      setError(e?.message || '生成失败，请稍后重试');
+    } finally {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      clipsRef.current.forEach((c) => c.el.pause());
+      activeClipRef.current = -1;
+      const ctx = audioCtxRef.current;
+      audioCtxRef.current = null;
+      if (ctx) setTimeout(() => void ctx.close().catch(() => {}), 800);
+      busyRef.current = false;
+      setBusy(false);
+      setProgress(0);
+      setAiStage('');
+    }
+  }
+
+  function download() {
+    if (!videoUrl) return;
+    const a = document.createElement('a');
+    a.href = videoUrl;
+    a.download = `诗词动画-${meta.title}.${exportExtRef.current}`;
+    a.click();
+  }
+
+  function saveDataUrl(url: string, name: string) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+  }
+
+  /** 把 AI 分镜逐句抽帧拼成一张图，满足「由诗词生成图片」的使用场景 */
+  async function exportStoryboardImage() {
+    const clips = clipsRef.current;
+    if (source === 'ai' && clips.length) {
+      const cols = Math.min(2, clips.length);
+      const rows = Math.ceil(clips.length / cols);
+      const cw = 600;
+      const ch = 800;
+      const out = document.createElement('canvas');
+      out.width = cw * cols;
+      out.height = ch * rows;
+      const ctx = out.getContext('2d');
+      if (!ctx) return;
+      ctx.fillStyle = '#F3EFE6';
+      ctx.fillRect(0, 0, out.width, out.height);
+      for (let i = 0; i < clips.length; i++) {
+        const el = clips[i].el;
+        const t = Math.min(1, (clips[i].dur || 3) / 3);
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            el.removeEventListener('seeked', done);
+            resolve();
+          };
+          el.addEventListener('seeked', done);
+          setTimeout(done, 1500);
+          try {
+            el.currentTime = t;
+          } catch {
+            done();
+          }
+        });
+        try {
+          ctx.drawImage(el, (i % cols) * cw, Math.floor(i / cols) * ch, cw, ch);
+        } catch {
+          /* 单帧绘制失败不影响其他分镜 */
+        }
+      }
+      saveDataUrl(out.toDataURL('image/png'), `分镜画面-${meta.title}.png`);
+      show('分镜图已保存');
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    saveDataUrl(canvas.toDataURL('image/png'), `诗词画面-${meta.title}.png`);
+    show('画面已保存');
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-brush text-3xl text-ink-black">诗词动画</h1>
+        <p className="mt-1.5 font-ui text-sm text-ink-soft">
+          选一首诗，逐句生成 AI 分镜画面，再配上字幕与诵读，直接录成可分享的竖屏短片
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* 输入区 */}
+        <div className="paper-card p-5 md:p-6">
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            {(['poem', 'custom'] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => {
+                  setMode(m);
+                  setError('');
+                }}
+                aria-pressed={mode === m}
+                className="rounded-full border px-3.5 py-1.5 font-ui text-xs transition-ink"
+                style={
+                  mode === m
+                    ? { borderColor: 'var(--sage)', background: 'color-mix(in srgb, var(--sage) 14%, transparent)', color: 'color-mix(in srgb, var(--sage) 70%, var(--ink-deep))' }
+                    : { borderColor: 'var(--border-c)', color: 'var(--ink-mid)' }
+                }
+              >
+                {m === 'poem' ? '从诗库选一首' : '自定义诗句'}
+              </button>
+            ))}
+          </div>
+
+          {mode === 'poem' ? (
+            <>
+              <PoemPicker
+                selectedId={selected?.id}
+                onSelect={(p) => {
+                  setSelected(p);
+                  setError('');
+                }}
+              />
+              {selected && (
+                <div className="mt-3 rounded-lg border border-light p-3" style={{ background: 'var(--inset)' }}>
+                  <div className="font-ui text-[11px] text-ink-soft">已选</div>
+                  <p className="mt-1 font-serif text-sm text-ink-deep">
+                    《{selected.title}》{selected.dynasty} · {selected.author}
+                  </p>
+                  <p className="mt-1 line-clamp-2 font-ui text-[11px] leading-relaxed text-ink-soft">{selected.first}</p>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <textarea
+                value={custom}
+                onChange={(e) => setCustom(e.target.value)}
+                rows={6}
+                maxLength={200}
+                placeholder={'一行一句，如：\n床前明月光，\n疑是地上霜。'}
+                className="w-full resize-none rounded-lg border border-c px-3 py-2.5 font-ui text-sm leading-relaxed text-ink-deep outline-none transition-ink focus:border-ink-mid"
+                style={{ background: 'var(--paper-light)' }}
+              />
+              <p className="mt-1 text-right font-ui text-[11px] text-ink-soft">{custom.length}/200 · 最多取 8 句</p>
+            </>
+          )}
+
+          <div className="mt-4">
+            <div className="mb-2 font-ui text-[11px] tracking-wide text-ink-soft">画面来源</div>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { key: 'ai', label: 'AI 分镜视频' },
+                  { key: 'canvas', label: '水墨动画' },
+                ] as const
+              ).map((s) => (
+                <button
+                  key={s.key}
+                  onClick={() => setSource(s.key)}
+                  disabled={busy}
+                  aria-pressed={source === s.key}
+                  className="rounded-full border px-3.5 py-1.5 font-ui text-xs transition-ink disabled:opacity-60"
+                  style={
+                    source === s.key
+                      ? { borderColor: 'var(--sage)', background: 'color-mix(in srgb, var(--sage) 14%, transparent)', color: 'color-mix(in srgb, var(--sage) 70%, var(--ink-deep))' }
+                      : { borderColor: 'var(--border-c)', color: 'var(--ink-mid)' }
+                  }
+                >
+                  {s.label}
+                </button>
+              ))}
+              {source === 'ai' && hasClips && (
+                <button
+                  onClick={() => {
+                    clearClips();
+                    setVideoUrl('');
+                    setError('');
+                  }}
+                  disabled={busy}
+                  className="ml-auto font-ui text-[11px] text-ink-soft transition-ink hover:text-ink-deep disabled:opacity-50"
+                >
+                  换一批画面
+                </button>
+              )}
+            </div>
+            <p className="mt-2 font-ui text-[11px] leading-relaxed text-ink-soft">
+              {source === 'ai'
+                ? 'CogVideoX-Flash 先读懂全诗，再按「同一人物 + 同一环境」逐句拍分镜，每句约 40–70 秒，最多取 4 句。'
+                : '本地 Canvas 逐字落墨，不调用视频模型，几秒即可出片。'}
+            </p>
+            {source === 'ai' && (
+              <label className="mt-2 flex cursor-pointer items-center gap-2 font-ui text-[11px] text-ink-mid">
+                <input
+                  type="checkbox"
+                  checked={showSubtitle}
+                  onChange={(e) => setShowSubtitle(e.target.checked)}
+                  disabled={busy}
+                  className="h-3.5 w-3.5 accent-[var(--sage)]"
+                />
+                叠加诗句字幕（关掉后画面更完整）
+              </label>
+            )}
+          </div>
+
+          <div className="mt-4">
+            <div className="mb-2 font-ui text-[11px] tracking-wide text-ink-soft">诵读音色</div>
+            <select
+              value={voiceKey}
+              onChange={(e) => setVoiceKey(e.target.value as keyof typeof VOICE_PRESETS)}
+              disabled={busy}
+              className="h-10 w-full rounded-lg border border-c px-3 font-ui text-sm text-ink-deep outline-none transition-ink focus:border-ink-mid disabled:opacity-60"
+              style={{ background: 'var(--paper-light)' }}
+            >
+              {VOICE_KEYS.map((k) => (
+                <option key={k} value={k}>
+                  {VOICE_PRESETS[k].label} · {VOICE_PRESETS[k].desc}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            onClick={generate}
+            disabled={busy || !lines.length}
+            className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg font-ui text-sm font-medium transition-ink hover:-translate-y-0.5 hover:shadow-ink-hover disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:shadow-none"
+            style={{ background: 'var(--btn-bg)', color: 'var(--btn-text)' }}
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Clapperboard className="h-4 w-4" />}
+            {busy
+              ? aiStage || `正在录制 ${Math.round(progress * 100)}%`
+              : source === 'ai'
+                ? '生成 AI 诗词短片'
+                : '生成诗词动画'}
+          </button>
+
+          {busy && (
+            <div className="mt-3 h-1.5 overflow-hidden rounded-full" style={{ background: 'var(--inset)' }}>
+              <div className="h-full transition-[width] duration-200" style={{ width: `${Math.max(4, progress * 100)}%`, background: 'var(--sage)' }} />
+            </div>
+          )}
+
+          <ul className="mt-3 space-y-1 font-ui text-[11px] leading-relaxed text-ink-soft">
+            <li>· 竖屏 720×1280，浏览器支持时导出 MP4，否则导出 WebM，均可在 Chrome / Edge 播放与转发</li>
+            <li>· 「保存分镜图」把逐句 AI 画面拼成一张图，可直接用于课件或配图</li>
+            <li>· 配音走本地 edge-tts；服务未启动时自动降级为无声动画</li>
+            <li>· AI 分镜按句生成（最多 4 句）；同一首诗再次合成会复用已生成的画面</li>
+          </ul>
+          {notice && <p className="mt-2 font-ui text-[11px] text-ink-mid">{notice}</p>}
+        </div>
+
+        {/* 预览与导出 */}
+        <div className="paper-card p-5 md:p-6">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="flex items-center gap-2 font-ui text-[15px] font-medium text-ink-deep">
+              <Film className="h-4 w-4 text-sepia" /> 画面预览
+            </h2>
+            <span className="font-ui text-[11px] text-ink-soft">9:16 竖屏</span>
+          </div>
+
+          <div className="mx-auto w-full max-w-[320px]">
+            <canvas
+              ref={canvasRef}
+              width={W}
+              height={H}
+              className="w-full rounded-xl border border-light"
+              style={{ aspectRatio: '9 / 16', background: '#F3EFE6' }}
+            />
+          </div>
+
+          {source === 'ai' && storyboard && (
+            <div className="mt-4 rounded-lg border border-light p-3" style={{ background: 'var(--inset)' }}>
+              <div className="font-ui text-[11px] text-ink-soft">AI 对全诗的理解</div>
+              <p className="mt-1 font-ui text-xs leading-relaxed text-ink-deep">
+                {storyboard.theme || '—'}
+                {storyboard.setting ? ` · ${storyboard.setting}` : ''}
+              </p>
+              <p className="mt-1 font-ui text-[11px] leading-relaxed text-ink-soft">
+                {[storyboard.time, storyboard.season, storyboard.weather].filter(Boolean).join(' · ')}
+                {storyboard.characters ? ` ｜ 人物：${storyboard.characters}` : ''}
+              </p>
+              <ol className="mt-2 space-y-1">
+                {storyboard.shots.slice(0, 4).map((s, i) => (
+                  <li key={i} className="font-ui text-[11px] leading-relaxed text-ink-mid">
+                    <span className="text-ink-soft">{i + 1}.</span> {s.line}
+                    <span className="text-ink-soft"> → {s.shot}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+
+          {error && (
+            <div className="mt-4 flex items-start gap-2 rounded-lg px-3 py-2.5" style={{ background: 'color-mix(in srgb, var(--rose) 10%, transparent)' }}>
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--rose)' }} />
+              <p className="font-ui text-xs leading-relaxed text-ink-mid">{error}</p>
+            </div>
+          )}
+
+          {videoUrl && (
+            <div className="anim-fade-up mt-4">
+              <video src={videoUrl} controls className="mx-auto w-full max-w-[320px] rounded-xl border border-light" />
+              <div className="mt-3 flex flex-wrap justify-center gap-2">
+                <button
+                  onClick={download}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-c px-3.5 py-2 font-ui text-xs text-ink-deep transition-ink hover:border-ink-mid hover:bg-paper-dark"
+                >
+                  <Download className="h-3.5 w-3.5" /> 下载动画
+                </button>
+                <button
+                  onClick={exportStoryboardImage}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-c px-3.5 py-2 font-ui text-xs text-ink-deep transition-ink hover:border-ink-mid hover:bg-paper-dark"
+                >
+                  <ImageIcon className="h-3.5 w-3.5" /> 保存分镜图
+                </button>
+                <button
+                  onClick={generate}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-c px-3.5 py-2 font-ui text-xs text-ink-deep transition-ink hover:border-ink-mid hover:bg-paper-dark disabled:opacity-60"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> 重新录制
+                </button>
+              </div>
+              <p className="mt-2 text-center font-ui text-[11px] text-ink-soft">
+                约 {(durationMs / 1000).toFixed(1)} 秒 · 已包含片头与片尾留白
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <Toast msg={msg} />
+    </div>
+  );
+}

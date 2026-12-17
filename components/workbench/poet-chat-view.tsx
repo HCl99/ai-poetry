@@ -31,7 +31,7 @@ export function PoetChatView() {
       .then(setPoets)
       .catch(() => show('诗人列表加载失败'));
     return () => abortRef.current?.abort();
-  }, []);
+  }, [show]);
 
   async function search() {
     try {

@@ -31,7 +31,7 @@ function lineContaining(val: unknown, char: string): string | null {
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'feihua', 12);
+  const limited = await checkAiRateLimit(session.user.id, 'feihua', 12);
   if (limited) return limited;
 
   const { char, played, playerLine } = (await req.json()) as { char?: string; played?: string[]; playerLine?: string };

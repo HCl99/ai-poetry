@@ -12,6 +12,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:ci": "playwright test e2e/weekly-permissions-review.spec.ts",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "vectors:export": "node scripts/export_vectors.mjs"
@@ -25,6 +26,7 @@
     "docx": "^9.5.1",
     "fix-webm-duration": "^1.0.6",
     "html2canvas": "^1.4.1",
+    "ioredis": "^5.11.1",
     "lucide-react": "0.460.0",
     "next": "14.2.18",
     "next-auth": "5.0.0-beta.25",

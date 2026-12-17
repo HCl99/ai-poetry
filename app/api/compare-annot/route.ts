@@ -6,6 +6,7 @@ import { SSE_HEADERS, sseEvent } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { parseAnnotationSections, withFallback } from '@/lib/sections';
 import { getAiClient } from '@/lib/aiClient';
+import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -26,7 +27,8 @@ function stripThink(s: string): string {
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'compare-annot', 5);
+  await ensureAnnotationUserIdColumn();
+  const limited = await checkAiRateLimit(session.user.id, 'compare-annot', 5);
   if (limited) return limited;
 
   const { poemId } = (await req.json()) as { poemId?: string };
@@ -121,9 +123,10 @@ ${bioCtx ? `诗人小传：${bioCtx}\n` : ''}${relatedCtx ? `语义相似诗篇�
         for (const r of results) {
           if ('error' in r) continue;
           await prisma.annotationLog.create({
-            data: {
-              userQuery: `compare:${poem.title}:${r.model}`,
-              poemId,
+          data: {
+            userId: session.user.id,
+            userQuery: `compare:${poem.title}:${r.model}`,
+            poemId,
               retrievedChunks: related.map((x) => ({ id: x.id, score: x.score })),
               answer: r.full,
               model: r.model,

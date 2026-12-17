@@ -22,7 +22,7 @@ const MAX_TOOL_ROUNDS = 4;
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'graph-qa', 10);
+  const limited = await checkAiRateLimit(session.user.id, 'graph-qa', 10);
   if (limited) return limited;
 
   const { kind, question } = (await req.json()) as { kind?: 'poet' | 'imagery'; question?: string };

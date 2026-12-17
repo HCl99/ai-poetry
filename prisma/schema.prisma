@@ -113,6 +113,8 @@ model Chunk {
 // 注解查询日志
 model AnnotationLog {
   id              BigInt   @id @default(autoincrement())
+  // 可空以兼容旧库；新写入一律带 user_id，旧数据由 scripts/annotation_user_id_migration.sql 或运行时补齐
+  userId          String?  @map("user_id") @db.Char(36)
   userQuery       String?  @map("user_query") @db.Text
   poemId          String?  @map("poem_id") @db.Char(36)
   retrievedChunks Json?    @map("retrieved_chunks")
@@ -121,6 +123,7 @@ model AnnotationLog {
   latencyMs       Int?     @map("latency_ms")
   createdAt       DateTime @default(now()) @map("created_at")
 
+  @@index([userId, createdAt], map: "idx_al_user_created")
   @@map("annotation_logs")
 }
 

@@ -54,7 +54,7 @@ function toLookupChars(imagery: string[], known: Set<string>): string[] {
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'vision', 5);
+  const limited = await checkAiRateLimit(session.user.id, 'vision', 5);
   if (limited) return limited;
 
   let body: { image?: string; note?: string };

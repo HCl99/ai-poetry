@@ -155,7 +155,7 @@ export function WeeklyView({ data }: { data: WeeklyData }) {
           </div>
         </div>
         <p className="relative mt-6 font-ui text-[11px] text-[#9D9487]">
-          注解完成率按「本周你注解过的诗篇」关联本周注解生成日志统计（日志表不含 user_id，故为关联口径）；背诵与创作均按本人记录精确聚合。
+          注解完成率只统计当前账号本周产生的注解日志；背诵、创作、收藏均按本人记录精确聚合。旧库首次访问会自动补列并保守回填历史记录。
         </p>
       </section>
 
@@ -166,7 +166,9 @@ export function WeeklyView({ data }: { data: WeeklyData }) {
             优先取诗篇意象标注，覆盖不足时回退到本周诗篇正文逐字统计
           </p>
           {data.imagery.length === 0 ? (
-            <p className="py-8 text-center font-ui text-sm text-ink-soft">本周还没有研习记录，先去探索或注解一首诗吧</p>
+            <p className="py-8 text-center font-ui text-sm text-ink-soft">
+              {data.studyPoems > 0 ? '本周研习的诗篇暂无意象标注，先去意象图谱页补充或等待数据更新' : '本周还没有研习记录，先去探索或注解一首诗吧'}
+            </p>
           ) : (
             <div className="space-y-3">
               {data.imagery.map((im) => (

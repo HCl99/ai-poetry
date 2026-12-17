@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { rateLimit } from './rateLimit';
+import { rateLimit, rateLimitAsync, checkAiRateLimit } from './rateLimit';
 
 describe('rateLimit 内存滑动窗口限流', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -47,5 +47,23 @@ describe('rateLimit 内存滑动窗口限流', () => {
     expect(rateLimit('a', 1, 60_000).ok).toBe(true);
     expect(rateLimit('b', 1, 60_000).ok).toBe(true);
     expect(rateLimit('a', 1, 60_000).ok).toBe(false);
+  });
+});
+
+describe('Redis 可选 / 内存回退', () => {
+  it('未配置 REDIS_URL 时异步限流走内存窗口', async () => {
+    process.env.REDIS_URL = 'off';
+    const first = await rateLimitAsync('fallback-key', 1, 60_000);
+    const second = await rateLimitAsync('fallback-key', 1, 60_000);
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(false);
+  });
+
+  it('checkAiRateLimit 超限返回 429 与 Retry-After', async () => {
+    process.env.REDIS_URL = 'off';
+    expect(await checkAiRateLimit('fallback-user', 'test-route', 1, 60_000)).toBeNull();
+    const res = await checkAiRateLimit('fallback-user', 'test-route', 1, 60_000);
+    expect(res?.status).toBe(429);
+    expect(res?.headers.get('Retry-After')).toBeTruthy();
   });
 });

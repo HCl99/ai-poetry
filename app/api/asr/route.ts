@@ -12,7 +12,7 @@ export const maxDuration = 60;
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'asr', 30);
+  const limited = await checkAiRateLimit(session.user.id, 'asr', 30);
   if (limited) return limited;
 
   const form = await req.formData().catch(() => null);

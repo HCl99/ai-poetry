@@ -22,7 +22,7 @@ export const maxDuration = 60;
 
 export async function POST(req: Request) {
   const session = await auth();
-  const limited = checkAiRateLimit(session?.user?.id || 'anon', 'transfer', 6);
+  const limited = await checkAiRateLimit(session?.user?.id || 'anon', 'transfer', 6);
   if (limited) return limited;
   const { text, style } = (await req.json()) as { text?: string; style?: string };
 

@@ -14,7 +14,7 @@ const client = getAiClient();
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'poet-chat', 12);
+  const limited = await checkAiRateLimit(session.user.id, 'poet-chat', 12);
   if (limited) return limited;
 
   const { poet, message, history } = (await req.json()) as {

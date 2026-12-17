@@ -5,6 +5,7 @@ import { checkCitations } from '@/lib/citationCheck';
 import { SSE_HEADERS, sseEvent } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { getAiClient } from '@/lib/aiClient';
+import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -18,8 +19,9 @@ const client = getAiClient();
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
+  await ensureAnnotationUserIdColumn();
   // 批量评测单次已含 N 个样本的多次 AI 调用，窗口收紧
-  const limited = checkAiRateLimit(session.user.id, 'rag-eval', 2);
+  const limited = await checkAiRateLimit(session.user.id, 'rag-eval', 2);
   if (limited) return limited;
 
   const { sampleSize } = (await req.json().catch(() => ({}))) as { sampleSize?: number };

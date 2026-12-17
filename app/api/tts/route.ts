@@ -16,7 +16,7 @@ const HZ_RE = /^[+-]\d{1,2}Hz$/;
  */
 export async function POST(req: Request) {
   const session = await auth();
-  const limited = session?.user?.id ? checkAiRateLimit(session.user.id, 'tts', 60) : null;
+  const limited = session?.user?.id ? await checkAiRateLimit(session.user.id, 'tts', 60) : null;
   if (limited) return limited;
 
   const body = await req.json().catch(() => null);

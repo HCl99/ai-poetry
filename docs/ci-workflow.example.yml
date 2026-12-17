@@ -8,6 +8,36 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: ai_poetry
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+
+    env:
+      DATABASE_URL: mysql://root:root@127.0.0.1:3306/ai_poetry
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: '3306'
+      MYSQL_USER: root
+      MYSQL_PASSWORD: root
+      MYSQL_DATABASE: ai_poetry
+      AUTH_SECRET: ci-only-dummy-secret-not-for-production
+      AUTH_URL: http://localhost:3000
+      AUTH_TRUST_HOST: 'true'
+      ZHIPUAI_API_KEY: dummy-ci-key
+      ZHIPUAI_BASE_URL: https://open.bigmodel.cn/api/paas/v4
+      EMBED_SERVER_URL: 'off'
+      E2E_WEB_SERVER_COMMAND: npm run start
+
     steps:
       - uses: actions/checkout@v4
 
@@ -25,6 +55,12 @@ jobs:
           npx prisma validate
           npx prisma generate
 
+      - name: Push schema to CI database
+        run: npx prisma db push --skip-generate
+
+      - name: Seed minimal E2E data
+        run: mysql -h 127.0.0.1 -P 3306 -uroot -proot ai_poetry < e2e/seed.sql
+
       - name: Typecheck
         run: npx tsc --noEmit
 
@@ -36,3 +72,9 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: E2E regression
+        run: npm run test:e2e:ci

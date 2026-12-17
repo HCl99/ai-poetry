@@ -1,0 +1,122 @@
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ai_poetry}
+    ports:
+      - '${MYSQL_PORT:-3306}:3306'
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-uroot', '-p${MYSQL_ROOT_PASSWORD:-root}']
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - '${REDIS_PORT:-6379}:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # 一次性任务：为全新 MySQL 建表；已有数据包的环境下也可安全重复执行
+  migrate:
+    build:
+      context: .
+      target: builder
+    command: npx prisma db push --skip-generate
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-mysql://root:root@mysql:3306/ai_poetry}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: 'no'
+
+  web:
+    build:
+      context: .
+      target: runner
+    restart: unless-stopped
+    ports:
+      - '${WEB_PORT:-3000}:3000'
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:-mysql://root:root@mysql:3306/ai_poetry}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      AUTH_SECRET: ${AUTH_SECRET:-change-me-in-production}
+      AUTH_URL: ${AUTH_URL:-http://localhost:3000}
+      AUTH_TRUST_HOST: ${AUTH_TRUST_HOST:-true}
+      ZHIPUAI_API_KEY: ${ZHIPUAI_API_KEY:-}
+      ZHIPUAI_BASE_URL: ${ZHIPUAI_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
+      EMBED_SERVER_URL: ${EMBED_SERVER_URL:-off}
+      ASR_BASE_URL: ${ASR_BASE_URL:-off}
+      TTS_BASE_URL: ${TTS_BASE_URL:-off}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MCP_API_KEY: ${MCP_API_KEY:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # 以下三个是可选本地 AI 微服务：默认不启动，用 --profile ai 开启
+  embed:
+    profiles: ['ai']
+    build:
+      context: .
+      dockerfile: Dockerfile.python
+      args:
+        SERVICE: embed_server.py
+    restart: unless-stopped
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ai_poetry}
+    ports:
+      - '8100:8100'
+    volumes:
+      - model-cache:/models
+
+  asr:
+    profiles: ['ai']
+    build:
+      context: .
+      dockerfile: Dockerfile.python
+      args:
+        SERVICE: asr_server.py
+    restart: unless-stopped
+    ports:
+      - '8101:8101'
+    volumes:
+      - model-cache:/models
+
+  tts:
+    profiles: ['ai']
+    build:
+      context: .
+      dockerfile: Dockerfile.python
+      args:
+        SERVICE: tts_server.py
+    restart: unless-stopped
+    ports:
+      - '8102:8102'
+    volumes:
+      - model-cache:/models
+
+volumes:
+  mysql-data:
+  model-cache:

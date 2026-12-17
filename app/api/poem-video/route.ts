@@ -137,7 +137,7 @@ export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
   // 单句约 1 分钟，限 8 次/10 分钟（足够生成两首 4 句短片）
-  const limited = checkAiRateLimit(session.user.id, 'poem-video', 8, 10 * 60_000);
+  const limited = await checkAiRateLimit(session.user.id, 'poem-video', 8, 10 * 60_000);
   if (limited) return limited;
 
   const body = (await req.json().catch(() => ({}))) as {

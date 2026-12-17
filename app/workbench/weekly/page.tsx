@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
+import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 import { WeeklyView } from '@/components/workbench/weekly-view';
 
 export const dynamic = 'force-dynamic';
@@ -28,6 +29,7 @@ export default async function WeeklyPage() {
   const session = await auth();
   if (!session?.user?.id) redirect('/login');
   const uid = session.user.id;
+  await ensureAnnotationUserIdColumn();
 
   // 自然周：周一 00:00 起，排除下周边界，避免跨周重复计数
   const now = new Date();
@@ -57,11 +59,11 @@ export default async function WeeklyPage() {
     ),
   );
 
-  // 注解日志表没有 user_id：按「本周该用户注解过的诗篇 + 本周时间窗」关联，
-  // 口径比严格按用户归因略宽，因此页面明确标注为「关联日志」而不是「个人日志」。
+  // 严格个人口径：只取当前用户自己产生的注解日志。
+  // 旧库首次访问时由 ensureAnnotationUserIdColumn() 补列并按历史记录保守回填。
   const logs = annotatedIds.length
     ? await prisma.annotationLog.findMany({
-        where: { poemId: { in: annotatedIds }, createdAt: weekFilter },
+        where: { userId: uid, poemId: { in: annotatedIds }, createdAt: weekFilter },
         select: { poemId: true, answer: true },
       })
     : [];

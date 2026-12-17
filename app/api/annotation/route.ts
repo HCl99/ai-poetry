@@ -10,6 +10,7 @@ import { checkAiRateLimit } from '@/lib/rateLimit';
 import { ANNOTATION_SECTIONS, parseAnnotationSections, withFallback } from '@/lib/sections';
 import { screenInput, createOutputGuard, SAFE_REPLY } from '@/lib/content-filter';
 import { getAiClient } from '@/lib/aiClient';
+import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -33,7 +34,8 @@ const CACHE_MAX = 200; // 最多缓存 200 首，LRU 由 Map 插入序近似实�
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'annotation', 10);
+  await ensureAnnotationUserIdColumn();
+  const limited = await checkAiRateLimit(session.user.id, 'annotation', 10);
   if (limited) return limited;
 
   const { poemId, question, history } = (await req.json()) as {
@@ -139,10 +141,11 @@ ${bioCtx ? `诗人小传：${bioCtx}\n` : ''}${relatedCtx ? `相似诗篇：\n${
           }
           const latencyMs = Date.now() - t0;
           await prisma.annotationLog.create({
-            data: {
-              userQuery: `followup:${poem.title}:${q}`,
-              poemId,
-              retrievedChunks: related.map((r) => ({ id: r.id, score: r.score })),
+          data: {
+            userId: session.user.id,
+            userQuery: `followup:${poem.title}:${q}`,
+            poemId,
+            retrievedChunks: related.map((r) => ({ id: r.id, score: r.score })),
               answer: full.slice(0, 3000),
               model,
               latencyMs,
@@ -328,6 +331,7 @@ ${bioCtx ? `诗人小传：${bioCtx}\n` : ''}${imageryCtx ? `核心意象解读�
         /* ---- 日志 + 学习记录 ---- */
         await prisma.annotationLog.create({
           data: {
+            userId: session.user.id,
             userQuery: `annotate:${poem.title}`,
             poemId,
             retrievedChunks: related.map((r) => ({ id: r.id, score: r.score })),

@@ -7,6 +7,7 @@ import { SSE_HEADERS, sseEvent } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput, createOutputGuard, SAFE_REPLY } from '@/lib/content-filter';
 import { getAiClient } from '@/lib/aiClient';
+import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -19,7 +20,8 @@ const MODEL = 'glm-4-flash';
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'assistant', 100);
+  await ensureAnnotationUserIdColumn();
+  const limited = await checkAiRateLimit(session.user.id, 'assistant', 100);
   if (limited) return limited;
 
   const { message, history } = (await req.json()) as {
@@ -171,6 +173,7 @@ export async function POST(req: Request) {
         /* ---- 日志 + 学习记录 ---- */
         await prisma.annotationLog.create({
           data: {
+            userId: session.user.id,
             userQuery: `assistant:${q}`,
             retrievedChunks: related.map((r) => ({ id: r.id, score: r.score })),
             answer: full.slice(0, 3000),

@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.env
+*.log
+*.tsbuildinfo
+data/ai_poetry.sql
+data/vectors.bin
+data/vectors.meta.json
+public/creations
+test-results
+playwright-report

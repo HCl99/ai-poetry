@@ -74,7 +74,7 @@ function parse(raw: string): Storyboard | null {
 export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) return Response.json({ error: '未登录' }, { status: 401 });
-  const limited = checkAiRateLimit(session.user.id, 'storyboard', 10);
+  const limited = await checkAiRateLimit(session.user.id, 'storyboard', 10);
   if (limited) return limited;
 
   const body = (await req.json().catch(() => ({}))) as {

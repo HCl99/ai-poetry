@@ -104,6 +104,8 @@ python scripts/create_users_table.py    # 建 users 鉴权表
 python scripts/create_user_tables.py    # 建收藏/历史/创作/笔记表
 python scripts/migrate_chunks_vector.py # chunks 向量表迁移
 npx prisma generate
+# 旧数据包可选预迁移；不执行也没关系，首次访问相关接口/周报时会自动幂等补列并回填
+mysql -u root -p ai_poetry < scripts/annotation_user_id_migration.sql
 
 # 5. 生成语义向量（本地 BGE 模型，34.4 万首全库语料，可中断续跑）
 python scripts/gen_embeddings.py
@@ -123,6 +125,27 @@ npm run dev                        # http://localhost:3000
 ```bash
 npm run build && npm run start   # Next.js 生产服务（端口 3000）
 ```
+
+### Docker Compose 一键部署（推荐多实例 / 无本地 Python 环境）
+
+代码内置 MySQL + Redis + Next.js 的 Compose 编排，`migrate` 服务会对全新数据库执行 `prisma db push`；BGE / ASR / TTS 三个 Python 微服务放在可选 `ai` profile 中，默认不启动，避免首次部署就下载约 1.7GB 模型。
+
+```bash
+# 1. 复制并填写配置（至少 ZHIPUAI_API_KEY、AUTH_SECRET；.env 不会打进镜像）
+copy .env.example .env
+
+# 2. 启动 Web + MySQL + Redis
+docker compose up -d --build
+
+# 3. 如需本地向量 / 语音能力（首次会下载模型）：
+docker compose --profile ai up -d --build
+# 并在 .env 中设置 EMBED_SERVER_URL=http://embed:8100 等地址后
+docker compose up -d web
+
+# 访问 http://localhost:3000
+```
+
+`REDIS_URL` 在 Compose 中默认指向 `redis://redis:6379`，因此多副本 web 共享同一份滑动窗口计数；单机裸跑时留空即可回落到内存限流。已有的 `data/ai_poetry.sql` 可在 MySQL 容器就绪后用 `docker compose exec -T mysql mysql -uroot -proot ai_poetry < data/ai_poetry.sql` 导入。
 
 ### 分享给他人运行（免重新导入数据）
 
@@ -185,6 +208,7 @@ nohup python scripts/embed_server.py > embed.log 2>&1 &
 | `AUTH_SECRET` | NextAuth 密钥，生产用 `openssl rand -base64 32` 生成 |
 | `SMTP_HOST` / `SMTP_PORT` | QQ 邮箱 SMTP 服务器，默认 `smtp.qq.com:465`（SSL） |
 | `SMTP_USER` / `SMTP_PASS` | QQ 邮箱地址与 **SMTP 授权码**（在 QQ 邮箱设置中生成，不是登录密码）；用于注册验证码与找回密码 |
+| `REDIS_URL` | （可选）Redis 地址，如 `redis://redis:6379`；配置后 AI 接口限流改为 Redis 共享滑动窗口，适用于多实例 / Serverless；留空或 `off` 则退回进程内内存窗口（仅单实例） |
 | `MCP_API_KEY` | （可选）MCP Server 外部访问密钥；配置后 Claude Desktop 等外部 Agent 可通过 `Authorization: Bearer` 直连 `/api/mcp` |
 | `AUTH_URL` / `AUTH_TRUST_HOST` | 应用地址与托管信任开关 |
 
@@ -286,7 +310,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 ### 9.1 类型与测试
 
 - 全量 TypeScript，`npx tsc --noEmit` 零类型错误；Server Components 与 Client Components 职责分离。
-- Vitest 单测：**14 个测试文件、133 个用例全部通过**（`npm test`，本地实测约 1.4–3.0s），覆盖核心纯逻辑与工作流状态机；以 CI 结果为准。Windows 本机偶发 `EPERM` 临时目录权限错误会导致个别测试文件未收集，复跑即可恢复，CI（Linux）无此现象。
+- Vitest 单测：**14 个测试文件、135 个用例全部通过**（`npm test`，本地实测约 1.4–3.0s），覆盖核心纯逻辑、工作流状态机与限流回退；以 CI 结果为准。Windows 本机偶发 `EPERM` 临时目录权限错误会导致个别测试文件未收集，复跑即可恢复，CI（Linux）无此现象。
 
 | 测试文件 | 用例数 | 覆盖内容 |
 | --- | --- | --- |
@@ -299,7 +323,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 | `lib/__tests__/poemVideo.test.ts` | 10 | 分镜缓存指纹与视频生成参数 |
 | `lib/__tests__/visionAnalyze.test.ts` | 7 | 以图搜诗意象识别结果归一化 |
 | `lib/citationCheck.test.ts` | 7 | 引用越界校验、归因判定 |
-| `lib/rateLimit.test.ts` | 5 | 限流计数与窗口重置 |
+| `lib/rateLimit.test.ts` | 7 | 限流计数、窗口重置与 Redis 回退 |
 | `lib/transferStyles.test.ts` | 4 | 风格与体裁映射 |
 | `lib/styleExemplars.test.ts` | 4 | 风格范例召回与格式 |
 | `lib/daily.test.ts` | 4 | 每日一诗按日期取模的稳定性 |
@@ -307,7 +331,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 
 ### 9.2 持续集成
 
-`.github/workflows/ci.yml` 在每次 push / PR 时依次执行：`npm ci` → `prisma validate && prisma generate` → `tsc --noEmit` → `npm run lint` → `npm test` → `npm run build`，任一步失败即红灯。构建使用 dummy 环境变量，不依赖真实模型密钥，也不需要连接数据库（单测均为纯逻辑用例）。
+`.github/workflows/ci.yml` 在每次 push / PR 时依次执行：MySQL 8 service 起库 → `npm ci` → `prisma validate && generate` → `prisma db push` → 导入 `e2e/seed.sql` → `tsc --noEmit` → `npm run lint` → `npm test` → `npm run build` → Playwright 关键回归（周报指标 / RBAC / 帖子审核闭环），任一步失败即红灯。构建与 E2E 使用 dummy 环境变量，不依赖真实模型密钥或 Python 微服务。
 
 ### 9.3 构建体积（`next build`，2026-11 实测）
 
@@ -350,7 +374,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 ### 9.6 其他
 
 - 环境变量模板、密钥忽略、参数校验与异常兜底齐备；RAG 相关外部依赖（向量服务 / reranker）不可用时自动降级并在 UI 明示。
-- **限流边界**：`lib/rateLimit.ts` 是进程内滑动窗口，只适用于当前**单实例**部署；多实例 / Serverless 横向扩容时需替换为 Redis 等共享存储，否则每个实例各自计数，限流会被绕过。
+- **限流模式**：`lib/rateLimit.ts` 优先使用 Redis Sorted Set 共享滑动窗口（配置 `REDIS_URL` 即启用），适用于多实例 / Serverless；未配置或 Redis 故障时自动回落到进程内内存窗口，此时仅单实例有效。
 - **内容过滤边界**：`lib/content-filter.ts` 是服务端关键词正则，属于第一道拦截，不保证覆盖语义变体；面向公网开放时应叠加模型侧审核与人工复核。
 - **密钥分发**：`pack.bat` 明确排除 `.env`，只输出代码包与数据包；真实 API Key、SMTP 授权码、`AUTH_SECRET` 需由运行者自行配置，不随分享包传递。
 - 保留完整 Git 提交历史。

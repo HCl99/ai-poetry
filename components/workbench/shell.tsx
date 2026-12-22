@@ -40,6 +40,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { key: 'vision', label: '以图搜诗', href: '/workbench/vision', icon: 'eye' },
       { key: 'vision-poem', label: '以图赋诗', href: '/workbench/vision-poem', icon: 'edit' },
       { key: 'poem-video', label: '诗词动画', href: '/workbench/poem-video', icon: 'film' },
+      { key: 'kids', label: '亲子启蒙', href: '/workbench/kids', icon: 'heart' },
     ],
   },
   {
@@ -163,6 +164,7 @@ function NavIcon({ name }: { name: string }) {
     case 'mail': return <svg {...common}><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></svg>;
     case 'tag': return <svg {...common}><path d="M20.6 13.4 12 22 2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8z" /><circle cx="7.5" cy="7.5" r="0.5" fill="currentColor" /></svg>;
     case 'film': return <svg {...common}><rect x="2.5" y="4" width="19" height="16" rx="2" /><path d="M7 4v16M17 4v16M2.5 9h4.5M2.5 15h4.5M17 9h4.5M17 15h4.5" /></svg>;
+    case 'heart': return <svg {...common}><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" /></svg>;
     default: return null;
   }
 }

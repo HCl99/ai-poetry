@@ -30,6 +30,7 @@ const GROUPS = [
       { href: '/workbench/vision', label: '以图搜诗', desc: 'GLM-4V 识图 · 意象反查诗篇', icon: Eye, tint: '#7B8EA1' },
       { href: '/workbench/vision-poem', label: '以图赋诗', desc: '图片/视频识读 · 格律成诗', icon: Wand2, tint: '#8B7355' },
       { href: '/workbench/poem-video', label: '诗词动画', desc: 'AI 逐句分镜 · 配音短片', icon: Film, tint: '#5D5853' },
+      { href: '/workbench/kids', label: '亲子启蒙', desc: '上传孩子画作 · 多版童趣诗 · 挑最好录动画', icon: Heart, tint: '#A67C7C' },
     ],
   },
   {

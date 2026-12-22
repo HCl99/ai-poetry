@@ -490,14 +490,21 @@ export function PoemVideoView() {
     void document.fonts?.ready.then(() => previewRef.current());
   }, []);
 
-  // 以图赋诗可携带成稿跳转到这里，自动进入自定义诗句并预选童趣风格
+  // 以图赋诗 / 亲子启蒙可携带成稿跳转到这里，自动进入自定义诗句并预选童趣风格与温和音色
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const text = params.get('text')?.trim();
     if (!text) return;
     setMode('custom');
     setCustom(text.slice(0, 200));
-    setStyleKey(getVideoStyle(params.get('style')));
+    const style = getVideoStyle(params.get('style'));
+    setStyleKey(style);
+    const voice = params.get('voice');
+    if (voice && voice in VOICE_PRESETS) {
+      setVoiceKey(voice as keyof typeof VOICE_PRESETS);
+    } else if (style === 'kids') {
+      setVoiceKey('gentle');
+    }
   }, []);
 
   useEffect(() => {

@@ -450,6 +450,12 @@ export function VisionPoemView() {
               )}
 
               <div className="mt-4 flex flex-wrap gap-2">
+                <Link
+                  href={`/workbench/poem-video?text=${encodeURIComponent(result.poem)}&style=kids`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-c px-3.5 py-2 font-ui text-xs text-ink-deep transition-ink hover:border-ink-mid hover:bg-paper-dark"
+                >
+                  <Film className="h-3.5 w-3.5" /> 生成童趣动画
+                </Link>
                 <button
                   onClick={copyPoem}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-c px-3.5 py-2 font-ui text-xs text-ink-deep transition-ink hover:border-ink-mid hover:bg-paper-dark"

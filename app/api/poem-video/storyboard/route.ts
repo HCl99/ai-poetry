@@ -2,6 +2,7 @@ import { auth } from '@/auth';
 import { createChat } from '@/lib/aiFallback';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput } from '@/lib/content-filter';
+import { getVideoStyle, VIDEO_STYLES } from '@/lib/poemVideo';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -23,13 +24,14 @@ export interface Storyboard {
   shots: StoryboardShot[];
 }
 
-const SYSTEM = `你是古装国风短片导演。先读懂整首诗的大意、时代与所处环境，再把每一句拍成一个有动作、有环境变化的镜头。
+const SYSTEM = `你是古装国风短片导演。先读懂整首诗词或古文的大意、时代与所处环境，再把每一句拍成一个有动作、有环境变化的镜头。
 只输出一个严格 JSON 对象，不要 Markdown、不要解释：
-{"theme":"全诗主旨，12字内","setting":"时代·地点·场景，如 唐·秋夜·江边客船","characters":"固定人物：身份、年龄、发型、服饰颜色，30字内；若诗中无人则写“无人物，仅景物”","time":"时辰","season":"季节","weather":"天气","palette":"色调，如 冷灰月色","shots":[{"line":"原句","shot":"镜头描述"}]}
+{"theme":"全篇主旨，12字内","setting":"时代·地点·场景，如 唐·秋夜·江边客船","characters":"固定人物：身份、年龄、发型、服饰颜色，30字内；若文中无人则写“无人物，仅景物”","time":"时辰","season":"季节","weather":"天气","palette":"色调，如 冷灰月色","shots":[{"line":"原句","shot":"镜头描述"}]}
 镜头要求：
-- shots 数量必须与输入诗句数量一致，顺序一一对应；
+- shots 数量必须与输入句子数量一致，顺序一一对应；
 - 每个 shot 60 字内，写清：人物动作 + 环境动态（风、雨、云、水波、烛火、落叶、飞鸟等持续运动）+ 镜头运动（推近/横移/上升/环绕）；
 - 每个镜头都要体现同一人物与环境，保证前后连贯，不允许换人、换季节、换地点；
+- 遵循用户指定的视觉风格与当前幕的环境动态，不要把长文拆成互相无关的配图；
 - 画面中不得出现文字、印章、字幕；禁止现代物品。`;
 
 function pickStr(v: unknown, max: number): string {
@@ -82,18 +84,36 @@ export async function POST(req: Request) {
     author?: string;
     dynasty?: string;
     lines?: string[];
+    style?: string;
+    sceneTitle?: string;
+    ambience?: string;
+    anchor?: string;
   };
   const lines = Array.isArray(body.lines)
     ? body.lines.filter((l): l is string => typeof l === 'string').map((l) => l.trim()).filter(Boolean).slice(0, 4)
     : [];
   if (!lines.length) return Response.json({ error: '缺少诗句' }, { status: 400 });
 
-  const screen = screenInput(lines.join(''));
-  if (!screen.ok) return Response.json({ error: screen.reason }, { status: 400 });
-
   const title = pickStr(body.title, 30) || '古诗';
   const author = pickStr(body.author, 20) || '佚名';
   const dynasty = pickStr(body.dynasty, 10);
+  const sceneTitle = pickStr(body.sceneTitle, 30);
+  const ambience = pickStr(body.ambience, 100);
+  const fixedAnchor = pickStr(body.anchor, 120);
+  const styleKey = getVideoStyle(body.style);
+  const style = VIDEO_STYLES[styleKey];
+
+  const screen = screenInput([lines.join(''), sceneTitle, ambience, fixedAnchor].filter(Boolean).join(''));
+  if (!screen.ok) return Response.json({ error: screen.reason }, { status: 400 });
+
+  const context = [
+    `视觉风格：${style.label}。${style.prompt}`,
+    fixedAnchor && `全片固定设定：${fixedAnchor}`,
+    sceneTitle && `当前幕：${sceneTitle}`,
+    ambience && `本幕必须可见的环境动态：${ambience}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   try {
     const resp: any = await createChat({
@@ -101,7 +121,7 @@ export async function POST(req: Request) {
         { role: 'system', content: SYSTEM },
         {
           role: 'user',
-          content: `诗题：${title}\n作者：${dynasty ? `${dynasty}·` : ''}${author}\n诗句（按顺序）：\n${lines.map((l, i) => `${i + 1}. ${l}`).join('\n')}`,
+          content: `${context}\n篇名：${title}\n作者：${dynasty ? `${dynasty}·` : ''}${author}\n句子（按顺序）：\n${lines.map((l, i) => `${i + 1}. ${l}`).join('\n')}`,
         },
       ],
       temperature: 0.7,
@@ -111,9 +131,12 @@ export async function POST(req: Request) {
     const sb = parse(resp.choices?.[0]?.message?.content || '');
     if (!sb) return Response.json({ error: '分镜解析失败，请重试' }, { status: 502 });
 
-    // 模型偶尔少写/多写镜头：按输入诗句回填对齐，缺的用原文兜底
-    const shots = lines.map((line, i) => ({ line, shot: sb.shots[i]?.shot || `${line.replace(/[，。！？；、]/g, '')}，镜头缓慢推近` }));
-    return Response.json({ ...sb, shots });
+    // 模型偶尔少写/多写镜头：按输入句子回填对齐，缺的用原文与本幕动态兜底
+    const shots = lines.map((line, i) => ({
+      line,
+      shot: sb.shots[i]?.shot || `${line.replace(/[，。！？；、]/g, '')}，${ambience || '环境细节持续运动'}，镜头缓慢推近`,
+    }));
+    return Response.json({ ...sb, shots, style: styleKey, sceneTitle });
   } catch (e: any) {
     console.error('storyboard error', e?.message || e);
     return Response.json({ error: '分镜生成失败，请稍后重试' }, { status: 502 });

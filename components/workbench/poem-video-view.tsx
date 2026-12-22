@@ -5,7 +5,17 @@ import { AlertCircle, Clapperboard, Download, Film, Image as ImageIcon, Loader2,
 import { useToast, Toast } from '@/components/toast';
 import fixWebmDuration from 'fix-webm-duration';
 import { PoemPicker, type PoemItem } from './poem-picker';
-import { buildTimeline, fitTimelineToAudio, lineOpacity, splitPoemLines, type VideoTimeline } from '@/lib/poemVideo';
+import {
+  buildTimeline,
+  fitTimelineToAudio,
+  getVideoStyle,
+  lineOpacity,
+  splitPoemLines,
+  TAOHUAYUAN_JOURNEY,
+  VIDEO_STYLES,
+  type VideoStyleKey,
+  type VideoTimeline,
+} from '@/lib/poemVideo';
 import { VOICE_PRESETS } from '@/lib/voice-presets';
 
 /** 竖屏 9:16，适配手机端直接分享 */
@@ -40,6 +50,7 @@ interface Storyboard {
 }
 
 const VOICE_KEYS = Object.keys(VOICE_PRESETS) as (keyof typeof VOICE_PRESETS)[];
+const STYLE_KEYS = Object.keys(VIDEO_STYLES) as VideoStyleKey[];
 
 export function PoemVideoView() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -58,10 +69,14 @@ export function PoemVideoView() {
   /** 实际录制出的容器格式：优先 MP4（浏览器支持时），否则 WebM */
   const exportExtRef = useRef<'webm' | 'mp4'>('webm');
 
-  const [mode, setMode] = useState<'poem' | 'custom'>('poem');
+  const [mode, setMode] = useState<'poem' | 'journey' | 'custom'>('poem');
   const [source, setSource] = useState<'ai' | 'canvas'>('ai');
   const [selected, setSelected] = useState<PoemItem | null>(null);
   const [custom, setCustom] = useState('');
+  const [styleKey, setStyleKey] = useState<VideoStyleKey>('ink');
+  const [sceneIndex, setSceneIndex] = useState(0);
+  const [journeyShotLimit, setJourneyShotLimit] = useState<2 | 4>(2);
+  const [readyScenes, setReadyScenes] = useState<Record<string, number>>({});
   const [voiceKey, setVoiceKey] = useState<keyof typeof VOICE_PRESETS>('narrator');
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -73,18 +88,28 @@ export function PoemVideoView() {
   const [hasClips, setHasClips] = useState(false);
   const [storyboard, setStoryboard] = useState<Storyboard | null>(null);
   const [showSubtitle, setShowSubtitle] = useState(true);
+  const [useReference, setUseReference] = useState(true);
   const { msg, show } = useToast();
 
-  const rawText = mode === 'poem' ? (selected?.lines || []).join('\n') : custom;
-  const lines = splitPoemLines(rawText, MAX_LINES);
-  /** AI 分镜按句计费与耗时，最多取 4 句 */
-  const aiLines = lines.slice(0, 4);
+  const currentScene = TAOHUAYUAN_JOURNEY.scenes[sceneIndex] || TAOHUAYUAN_JOURNEY.scenes[0];
+  const rawText = mode === 'poem' ? (selected?.lines || []).join('\n') : mode === 'journey' ? currentScene.lines.join('\n') : custom;
+  // 长卷已按镜头人工分段，不再按逗号切碎；普通诗词仍自动拆句
+  const lines = mode === 'journey' ? currentScene.lines : splitPoemLines(rawText, MAX_LINES);
+  /** 长卷默认只试看前 2 镜，主动切换后才生成整段 4 镜 */
+  const aiLines = lines.slice(0, mode === 'journey' ? journeyShotLimit : 4);
   const meta: Meta = {
-    title: mode === 'poem' ? selected?.title || '诗词动画' : '诗词动画',
+    title:
+      mode === 'poem'
+        ? selected?.title || '诗词动画'
+        : mode === 'journey'
+          ? `${TAOHUAYUAN_JOURNEY.title}·${currentScene.title}`
+          : '诗词动画',
     author:
       mode === 'poem' && selected
         ? `${selected.dynasty} · ${selected.author}`
-        : '墨韵诗心 · 自选题句',
+        : mode === 'journey'
+          ? `${TAOHUAYUAN_JOURNEY.dynasty} · ${TAOHUAYUAN_JOURNEY.author}`
+          : '墨韵诗心 · 自选题句',
   };
 
   /* ---- 画面绘制：给定时刻 t，按时间轴画出背景、题名与逐字落墨的诗句 ---- */
@@ -210,6 +235,40 @@ export function PoemVideoView() {
     setHasClips(false);
   }
 
+  function resetOutput() {
+    if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
+    videoUrlRef.current = '';
+    setVideoUrl('');
+    setDurationMs(0);
+  }
+
+  /** 内容或风格变化后，旧片段不能继续冒充新场景的预览 */
+  function resetForContent() {
+    clearClips();
+    setStoryboard(null);
+    resetOutput();
+    setError('');
+    setNotice('');
+  }
+
+  function selectScene(index: number) {
+    if (busy || index === sceneIndex) return;
+    resetForContent();
+    setSceneIndex(index);
+  }
+
+  function changeStyle(next: VideoStyleKey) {
+    if (next === styleKey) return;
+    resetForContent();
+    setStyleKey(next);
+  }
+
+  function changeShotLimit(next: 2 | 4) {
+    if (next === journeyShotLimit) return;
+    resetForContent();
+    setJourneyShotLimit(next);
+  }
+
   /** 把片段换成可绘制元素：必须同源（服务端已落盘），跨域会污染 Canvas 导致录屏失败 */
   function loadClip(url: string): Promise<Clip> {
     return new Promise((resolve, reject) => {
@@ -231,6 +290,25 @@ export function PoemVideoView() {
       };
       el.load();
     });
+  }
+
+  /** 首镜首帧作为后续镜头的图生视频参考；限制到 960px，兼顾清晰度与 5MB 接口限制 */
+  function captureReference(clip: Clip): string {
+    try {
+      const vw = clip.el.videoWidth || 960;
+      const vh = clip.el.videoHeight || 1280;
+      const scale = Math.min(1, 960 / Math.max(vw, vh));
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(vw * scale));
+      out.height = Math.max(1, Math.round(vh * scale));
+      const ctx = out.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(clip.el, 0, 0, out.width, out.height);
+      return out.toDataURL('image/jpeg', 0.85);
+    } catch {
+      // 远程视频未允许 CORS 时无法抽帧，后续镜头回退为纯文本分镜
+      return '';
+    }
   }
 
   /** AI 画面合成：视频铺满画布（缓慢推近）+ 镜头间纸色叠化 + 题名 + 可选字幕 */
@@ -340,19 +418,27 @@ export function PoemVideoView() {
     ctx.fillText('AI 分镜 · CogVideoX', W - 40, 196);
     ctx.textAlign = 'center';
 
-    // 当前句字幕：逐字淡入（可关闭，让画面回到主体）
+    // 当前句字幕：短诗单行，古文长句自动折行；均按原时间轴逐字淡入
     if (showSub && seg) {
       const chars = [...seg.text];
-      const fs = 46;
-      const step = Math.min(64, (W - 120) / Math.max(1, chars.length));
-      const startX = W / 2 - ((chars.length - 1) * step) / 2;
+      const rowSize = chars.length > 12 ? 12 : chars.length;
+      const rows: string[][] = [];
+      for (let i = 0; i < chars.length; i += rowSize) rows.push(chars.slice(i, i + rowSize));
+      const fs = rows.length > 1 ? 34 : 46;
+      const rowGap = 50;
       ctx.font = `500 ${fs}px ${FONT_BRUSH}`;
-      chars.forEach((ch, j) => {
-        const a = Math.min(1, Math.max(0, (t - seg.start - j * 40) / 360));
-        if (a <= 0) return;
-        ctx.globalAlpha = a;
-        ctx.fillStyle = '#24221D';
-        ctx.fillText(ch, startX + j * step, H - 210);
+      rows.forEach((row, rowIndex) => {
+        const step = Math.min(rows.length > 1 ? 48 : 64, (W - 100) / Math.max(1, row.length));
+        const startX = W / 2 - ((row.length - 1) * step) / 2;
+        const y = H - 210 - (rows.length - 1 - rowIndex) * rowGap;
+        row.forEach((ch, j) => {
+          const charIndex = rowIndex * rowSize + j;
+          const a = Math.min(1, Math.max(0, (t - seg.start - charIndex * 40) / 360));
+          if (a <= 0) return;
+          ctx.globalAlpha = a;
+          ctx.fillStyle = '#24221D';
+          ctx.fillText(ch, startX + j * step, y);
+        });
       });
       ctx.globalAlpha = 1;
     }
@@ -404,6 +490,16 @@ export function PoemVideoView() {
     void document.fonts?.ready.then(() => previewRef.current());
   }, []);
 
+  // 以图赋诗可携带成稿跳转到这里，自动进入自定义诗句并预选童趣风格
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const text = params.get('text')?.trim();
+    if (!text) return;
+    setMode('custom');
+    setCustom(text.slice(0, 200));
+    setStyleKey(getVideoStyle(params.get('style')));
+  }, []);
+
   useEffect(() => {
     previewRef.current = paintPreview;
   });
@@ -411,7 +507,7 @@ export function PoemVideoView() {
   useEffect(() => {
     paintPreview();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, custom, mode, source, hasClips, showSubtitle]);
+  }, [selected, custom, mode, source, hasClips, showSubtitle, sceneIndex, styleKey, journeyShotLimit]);
 
   // 卸载时清理动画帧、媒体轨道与音频上下文
   useEffect(
@@ -479,11 +575,7 @@ export function PoemVideoView() {
     setError('');
     setNotice('');
     setProgress(0);
-    if (videoUrlRef.current) {
-      URL.revokeObjectURL(videoUrlRef.current);
-      videoUrlRef.current = '';
-      setVideoUrl('');
-    }
+    resetOutput();
 
     try {
       if (typeof MediaRecorder === 'undefined') {
@@ -506,16 +598,22 @@ export function PoemVideoView() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: meta.title,
-            author: mode === 'poem' && selected ? selected.author : '',
-            dynasty: mode === 'poem' && selected ? selected.dynasty : '',
+            author: mode === 'poem' && selected ? selected.author : mode === 'journey' ? TAOHUAYUAN_JOURNEY.author : '',
+            dynasty: mode === 'poem' && selected ? selected.dynasty : mode === 'journey' ? TAOHUAYUAN_JOURNEY.dynasty : '',
             lines: useLines,
+            style: styleKey,
+            sceneTitle: mode === 'journey' ? currentScene.title : '',
+            ambience: mode === 'journey' ? currentScene.ambience : '',
+            anchor: mode === 'journey' ? TAOHUAYUAN_JOURNEY.anchor : '',
           }),
         });
         const sb = await sbResp.json().catch(() => ({}));
         if (!sbResp.ok || !Array.isArray(sb.shots)) throw new Error(sb.error || '分镜生成失败，请重试');
         setStoryboard(sb as Storyboard);
         const anchor = [
+          mode === 'journey' && TAOHUAYUAN_JOURNEY.anchor,
           sb.setting,
+          mode === 'journey' && `本幕：${currentScene.title}；环境动态：${currentScene.ambience}`,
           sb.time && `时辰：${sb.time}`,
           sb.season && `季节：${sb.season}`,
           sb.weather && `天气：${sb.weather}`,
@@ -525,13 +623,15 @@ export function PoemVideoView() {
           .filter(Boolean)
           .join('；');
 
-        const key = `${meta.title}|${meta.author}|${useLines.join('|')}|${sb.shots.map((s: any) => s.shot).join('|')}`;
+        const key = `${styleKey}|${useReference ? 'ref' : 'text'}|${meta.title}|${meta.author}|${useLines.join('|')}|${sb.shots.map((s: any) => s.shot).join('|')}`;
         if (clipsKeyRef.current !== key || !clipsRef.current.length) {
           clearClips();
-          const urls: string[] = [];
+          let referenceImage = '';
+          let referenceUsed = 0;
           for (let i = 0; i < useLines.length; i++) {
             setAiStage(`第 ${i + 1}/${useLines.length} 句 · AI 正在拍摄分镜（约 1 分钟）`);
             setProgress((i / useLines.length) * 50);
+            const imageUrl = useReference && i > 0 && referenceImage ? referenceImage : '';
             const r = await fetch('/api/poem-video', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -541,21 +641,38 @@ export function PoemVideoView() {
                 anchor,
                 title: meta.title,
                 author: meta.author,
+                style: styleKey,
+                imageUrl: imageUrl || undefined,
               }),
             });
             const d = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(d.error || 'AI 画面生成失败，请稍后重试');
             if (d.cached) setNotice('已复用该句此前生成的分镜画面，本次未重复生成');
-            urls.push(d.url);
+            if (d.referenceUsed) referenceUsed += 1;
+
+            setAiStage(`第 ${i + 1}/${useLines.length} 句 · 正在加载分镜画面…`);
+            const clip = await loadClip(d.url);
+            clipsRef.current.push(clip);
+            if (i === 0 && useReference && useLines.length > 1) {
+              referenceImage = captureReference(clip);
+              if (!referenceImage) {
+                setNotice((prev) => [prev, '首镜首帧提取失败，后续镜头将按文本分镜继续生成'].filter(Boolean).join('；'));
+              }
+            }
             setProgress(((i + 1) / useLines.length) * 50);
           }
-          setAiStage('正在加载分镜片段…');
-          for (const u of urls) clipsRef.current.push(await loadClip(u));
           clipsKeyRef.current = key;
           setHasClips(true);
+          if (referenceUsed > 0) {
+            setNotice((prev) => [prev, `首镜定妆完成：后续 ${referenceUsed} 个镜头已用其首帧进行图生视频`].filter(Boolean).join('；'));
+          }
         }
         clips = clipsRef.current;
         tl = aiTimeline(useLines, clips);
+        if (mode === 'journey') {
+          const readyKey = `${styleKey}:${currentScene.id}`;
+          setReadyScenes((prev) => ({ ...prev, [readyKey]: useLines.length }));
+        }
         setAiStage('正在合成字幕与配音…');
       } else {
         tl = buildTimeline(lines);
@@ -729,7 +846,7 @@ export function PoemVideoView() {
       <div>
         <h1 className="font-brush text-3xl text-ink-black">诗词动画</h1>
         <p className="mt-1.5 font-ui text-sm text-ink-soft">
-          选一首诗，逐句生成 AI 分镜画面，再配上字幕与诵读，直接录成可分享的竖屏短片
+          选一首诗或进入《桃花源记》沉浸长卷，按场景生成 AI 分镜，配上同步字幕与诵读，录成可分享的竖屏短片
         </p>
       </div>
 
@@ -737,22 +854,26 @@ export function PoemVideoView() {
         {/* 输入区 */}
         <div className="paper-card p-5 md:p-6">
           <div className="mb-4 flex flex-wrap items-center gap-2">
-            {(['poem', 'custom'] as const).map((m) => (
+            {(['poem', 'journey', 'custom'] as const).map((m) => (
               <button
                 key={m}
                 onClick={() => {
-                  setMode(m);
+                  if (m !== mode) {
+                    resetForContent();
+                    setMode(m);
+                  }
                   setError('');
                 }}
                 aria-pressed={mode === m}
-                className="rounded-full border px-3.5 py-1.5 font-ui text-xs transition-ink"
+                disabled={busy}
+                className="rounded-full border px-3.5 py-1.5 font-ui text-xs transition-ink disabled:opacity-60"
                 style={
                   mode === m
                     ? { borderColor: 'var(--sage)', background: 'color-mix(in srgb, var(--sage) 14%, transparent)', color: 'color-mix(in srgb, var(--sage) 70%, var(--ink-deep))' }
                     : { borderColor: 'var(--border-c)', color: 'var(--ink-mid)' }
                 }
               >
-                {m === 'poem' ? '从诗库选一首' : '自定义诗句'}
+                {m === 'poem' ? '从诗库选一首' : m === 'journey' ? '沉浸长卷' : '自定义诗句'}
               </button>
             ))}
           </div>
@@ -776,6 +897,26 @@ export function PoemVideoView() {
                 </div>
               )}
             </>
+          ) : mode === 'journey' ? (
+            <div className="rounded-lg border border-light p-4" style={{ background: 'var(--inset)' }}>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-serif text-base text-ink-deep">《{TAOHUAYUAN_JOURNEY.title}》· {currentScene.title}</p>
+                <span className="font-ui text-[11px] text-ink-soft">原文精选 · 第 {sceneIndex + 1}/{TAOHUAYUAN_JOURNEY.scenes.length} 幕</span>
+              </div>
+              <p className="mt-1 font-ui text-xs text-ink-soft">{currentScene.subtitle}</p>
+              <ol className="mt-3 space-y-2">
+                {currentScene.lines.map((line, i) => (
+                  <li key={line} className="flex gap-2 font-serif text-sm leading-relaxed text-ink-deep">
+                    <span className="shrink-0 font-ui text-[11px] leading-6 text-ink-soft">{String(i + 1).padStart(2, '0')}</span>
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ol>
+              <p className="mt-3 border-t border-light pt-3 font-ui text-[11px] leading-relaxed text-ink-mid">
+                本幕动态：{currentScene.ambience}
+              </p>
+              <p className="mt-1 font-ui text-[11px] text-ink-soft">点击右侧场景轴跳幕；每次只生成当前幕，其余节点不会自动扣用额度。</p>
+            </div>
           ) : (
             <>
               <textarea
@@ -831,22 +972,93 @@ export function PoemVideoView() {
             </div>
             <p className="mt-2 font-ui text-[11px] leading-relaxed text-ink-soft">
               {source === 'ai'
-                ? 'CogVideoX-Flash 先读懂全诗，再按「同一人物 + 同一环境」逐句拍分镜，每句约 40–70 秒，最多取 4 句。'
+                ? mode === 'journey'
+                  ? `当前为「${VIDEO_STYLES[styleKey].label}」：先理解本幕，再统一人物、环境与镜头运动；默认只拍前 2 镜，每镜约 40–70 秒。`
+                  : 'CogVideoX-Flash 先读懂全诗，再按「同一人物 + 同一环境」逐句拍分镜，每句约 40–70 秒，最多取 4 句。'
                 : '本地 Canvas 逐字落墨，不调用视频模型，几秒即可出片。'}
             </p>
             {source === 'ai' && (
-              <label className="mt-2 flex cursor-pointer items-center gap-2 font-ui text-[11px] text-ink-mid">
-                <input
-                  type="checkbox"
-                  checked={showSubtitle}
-                  onChange={(e) => setShowSubtitle(e.target.checked)}
-                  disabled={busy}
-                  className="h-3.5 w-3.5 accent-[var(--sage)]"
-                />
-                叠加诗句字幕（关掉后画面更完整）
-              </label>
+              <>
+                <label className="mt-2 flex cursor-pointer items-center gap-2 font-ui text-[11px] text-ink-mid">
+                  <input
+                    type="checkbox"
+                    checked={showSubtitle}
+                    onChange={(e) => setShowSubtitle(e.target.checked)}
+                    disabled={busy}
+                    className="h-3.5 w-3.5 accent-[var(--sage)]"
+                  />
+                  叠加诗句字幕（关掉后画面更完整）
+                </label>
+                <label className="mt-2 flex cursor-pointer items-center gap-2 font-ui text-[11px] text-ink-mid">
+                  <input
+                    type="checkbox"
+                    checked={useReference}
+                    onChange={(e) => {
+                      resetForContent();
+                      setUseReference(e.target.checked);
+                    }}
+                    disabled={busy}
+                    className="h-3.5 w-3.5 accent-[var(--sage)]"
+                  />
+                  首镜定妆：后续镜头参考其首帧，提高人物与场景一致性
+                </label>
+              </>
             )}
           </div>
+
+          {source === 'ai' && (
+            <div className="mt-4">
+              <div className="mb-2 font-ui text-[11px] tracking-wide text-ink-soft">视觉风格</div>
+              <div className="grid grid-cols-2 gap-2">
+                {STYLE_KEYS.map((key) => {
+                  const style = VIDEO_STYLES[key];
+                  const active = styleKey === key;
+                  return (
+                    <button
+                      key={key}
+                      onClick={() => changeStyle(key)}
+                      disabled={busy}
+                      aria-pressed={active}
+                      className="rounded-lg border px-3 py-2 text-left transition-ink disabled:opacity-60"
+                      style={
+                        active
+                          ? { borderColor: 'var(--sage)', background: 'color-mix(in srgb, var(--sage) 10%, transparent)' }
+                          : { borderColor: 'var(--border-c)', background: 'var(--inset)' }
+                      }
+                    >
+                      <span className="block font-ui text-xs text-ink-deep">{style.label}</span>
+                      <span className="mt-0.5 block font-ui text-[10px] text-ink-soft">{style.description}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-2 font-ui text-[11px] text-ink-soft">每种风格独立生成分镜并分别缓存，切换后不会复用其他风格的旧片。</p>
+            </div>
+          )}
+
+          {source === 'ai' && mode === 'journey' && (
+            <div className="mt-4">
+              <div className="mb-2 font-ui text-[11px] tracking-wide text-ink-soft">本幕生成范围</div>
+              <div className="flex gap-2">
+                {([2, 4] as const).map((count) => (
+                  <button
+                    key={count}
+                    onClick={() => changeShotLimit(count)}
+                    disabled={busy}
+                    aria-pressed={journeyShotLimit === count}
+                    className="flex-1 rounded-full border px-3 py-1.5 font-ui text-xs transition-ink disabled:opacity-60"
+                    style={
+                      journeyShotLimit === count
+                        ? { borderColor: 'var(--sage)', background: 'color-mix(in srgb, var(--sage) 12%, transparent)', color: 'var(--ink-deep)' }
+                        : { borderColor: 'var(--border-c)', color: 'var(--ink-mid)' }
+                    }
+                  >
+                    {count === 2 ? '前 2 镜试看（省额度）' : '整段 4 镜'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="mt-4">
             <div className="mb-2 font-ui text-[11px] tracking-wide text-ink-soft">诵读音色</div>
@@ -875,7 +1087,9 @@ export function PoemVideoView() {
             {busy
               ? aiStage || `正在录制 ${Math.round(progress * 100)}%`
               : source === 'ai'
-                ? '生成 AI 诗词短片'
+                ? mode === 'journey'
+                  ? `生成本幕 AI 短片（${Math.min(journeyShotLimit, lines.length)} 镜）`
+                  : '生成 AI 诗词短片'
                 : '生成诗词动画'}
           </button>
 
@@ -889,7 +1103,8 @@ export function PoemVideoView() {
             <li>· 竖屏 720×1280，浏览器支持时导出 MP4，否则导出 WebM，均可在 Chrome / Edge 播放与转发</li>
             <li>· 「保存分镜图」把逐句 AI 画面拼成一张图，可直接用于课件或配图</li>
             <li>· 配音走本地 edge-tts；服务未启动时自动降级为无声动画</li>
-            <li>· AI 分镜按句生成（最多 4 句）；同一首诗再次合成会复用已生成的画面</li>
+            <li>· AI 分镜按句生成（普通诗词最多 4 句）；同篇同风格再次合成会复用服务端缓存</li>
+            {mode === 'journey' && <li>· 长卷按幕生成，默认前 2 镜；跳到其他幕不会自动生成或录制</li>}
           </ul>
           {notice && <p className="mt-2 font-ui text-[11px] text-ink-mid">{notice}</p>}
         </div>
@@ -913,9 +1128,59 @@ export function PoemVideoView() {
             />
           </div>
 
+          {mode === 'journey' && (
+            <div className="mt-4 rounded-lg border border-light p-3" style={{ background: 'var(--inset)' }}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-ui text-xs text-ink-deep">《桃花源记》场景时间轴</div>
+                <span className="font-ui text-[10px] text-ink-soft">点击节点跳幕</span>
+              </div>
+              <div className="mt-3 overflow-x-auto pb-1">
+                <div className="relative min-w-[440px]">
+                  <div className="absolute left-[10%] right-[10%] top-[15px] h-px" style={{ background: 'var(--border-c)' }} />
+                  <ol className="relative grid grid-cols-5 gap-1">
+                    {TAOHUAYUAN_JOURNEY.scenes.map((scene, i) => {
+                      const active = i === sceneIndex;
+                      const readyCount = readyScenes[`${styleKey}:${scene.id}`];
+                      return (
+                        <li key={scene.id}>
+                          <button
+                            onClick={() => selectScene(i)}
+                            disabled={busy}
+                            aria-current={active ? 'step' : undefined}
+                            aria-label={`跳转到第 ${i + 1} 幕：${scene.title}`}
+                            className="flex w-full flex-col items-center rounded-lg px-1 py-1.5 transition-ink disabled:opacity-60"
+                            style={active ? { background: 'color-mix(in srgb, var(--sage) 9%, transparent)' } : undefined}
+                          >
+                            <span
+                              className="z-10 flex h-7 w-7 items-center justify-center rounded-full border font-ui text-[11px]"
+                              style={{
+                                borderColor: active ? 'var(--sage)' : 'var(--border-c)',
+                                background: active ? 'var(--sage)' : 'var(--paper-light)',
+                                color: active ? 'var(--paper-light)' : 'var(--ink-mid)',
+                              }}
+                            >
+                              {i + 1}
+                            </span>
+                            <span className="mt-1.5 font-serif text-xs text-ink-deep">{scene.title}</span>
+                            <span className="mt-0.5 font-ui text-[9px] text-ink-soft">
+                              {readyCount ? `已生成 ${readyCount} 镜` : active ? '当前幕' : '待生成'}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              </div>
+              <p className="mt-2 font-ui text-[11px] leading-relaxed text-ink-soft">
+                第 {sceneIndex + 1} 幕 · {currentScene.subtitle}；字幕与朗读按本幕时间轴同步合成。
+              </p>
+            </div>
+          )}
+
           {source === 'ai' && storyboard && (
             <div className="mt-4 rounded-lg border border-light p-3" style={{ background: 'var(--inset)' }}>
-              <div className="font-ui text-[11px] text-ink-soft">AI 对全诗的理解</div>
+              <div className="font-ui text-[11px] text-ink-soft">AI 对{mode === 'journey' ? '本幕' : '全诗'}的理解</div>
               <p className="mt-1 font-ui text-xs leading-relaxed text-ink-deep">
                 {storyboard.theme || '—'}
                 {storyboard.setting ? ` · ${storyboard.setting}` : ''}

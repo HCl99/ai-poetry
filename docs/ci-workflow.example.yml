@@ -59,7 +59,7 @@ jobs:
         run: npx prisma db push --skip-generate
 
       - name: Seed minimal E2E data
-        run: mysql -h 127.0.0.1 -P 3306 -uroot -proot ai_poetry < e2e/seed.sql
+        run: mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -uroot -proot ai_poetry < e2e/seed.sql
 
       - name: Typecheck
         run: npx tsc --noEmit

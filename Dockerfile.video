@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+# 可选本地图生视频服务（CogVideoX-2B / I2V，Apache-2.0）
+# 需要 NVIDIA GPU 与 nvidia-container-toolkit，通过 docker compose --profile gpu 启动
+# 首次运行下载约 4-10GB 模型权重到 /models，建议挂载命名卷缓存
+
+FROM python:3.11-slim
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HF_HOME=/models \
+    LOCAL_VIDEO_OUT=/app/public/creations/local
+
+WORKDIR /app
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg libgl1 \
+ && rm -rf /var/lib/apt/lists/*
+
+# 通过 ARG 选择 CUDA 版 torch（默认 cu121，可按宿主机驱动调整）
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu121
+RUN pip install --no-cache-dir torch --index-url ${TORCH_INDEX_URL}
+
+COPY requirements-video.txt ./
+RUN pip install --no-cache-dir -r requirements-video.txt
+
+COPY scripts/local_video_server.py ./scripts/
+RUN mkdir -p /app/public/creations/local
+EXPOSE 8103
+
+CMD python /app/scripts/local_video_server.py

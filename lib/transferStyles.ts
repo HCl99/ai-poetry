@@ -16,6 +16,11 @@ export type StyleDef = {
 };
 
 export const STYLES: Record<string, StyleDef> = {
+  kids: {
+    name: '童趣启蒙', desc: '用儿童容易理解的常见自然意象与明确动作，语言浅白、节奏明快、温暖积极，不写生僻典故或压抑情绪',
+    author: '孟浩然', genre: '诗', form: '五言绝句', shape: [5, 5, 5, 5],
+    formHint: '五言绝句：共 4 句，每句 5 字（不计标点），第 2、4 句押韵；用语浅白、朗朗上口，适合儿童跟读',
+  },
   libai: {
     name: '李白体', desc: '浪漫飘逸、想象瑰奇、豪放不羁，善用夸张与明月酒仙意象',
     author: '李白', genre: '诗', form: '七言绝句', shape: [7, 7, 7, 7],

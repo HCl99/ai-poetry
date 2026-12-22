@@ -3,6 +3,15 @@ import { prisma } from '@/lib/prisma';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput } from '@/lib/content-filter';
 import { createChat } from '@/lib/aiFallback';
+import { getVideoStyle, VIDEO_STYLES, type VideoStyleKey } from '@/lib/poemVideo';
+import {
+  resolveVideoEndpoint,
+  videoHeaders,
+  videoSubmitUrl,
+  videoResultUrl,
+  parseVideoResult,
+  type VideoEndpoint,
+} from '@/lib/videoProvider';
 import { createHash } from 'crypto';
 import { access, mkdir, writeFile } from 'fs/promises';
 import path from 'path';
@@ -11,28 +20,23 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 240;
 
-const VIDEO_MODEL = 'cogvideox-flash';
 /** 竖屏 3:4（960×1280），与前端 720×1280 画布cover裁切后仍保留主体 */
 const VIDEO_SIZE = '960x1280';
 const POLL_INTERVAL_MS = 4000;
 const POLL_MAX = 55;
 
-function apiBase(): string {
-  return (process.env.ZHIPUAI_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '');
-}
-
 /** 把一句诗改写成「可拍的镜头描述」：只写画面与镜头运动，避免模型在画面里加字 */
 async function shotPrompt(line: string, title: string, author: string): Promise<string> {
-  const fallback = `中国传统水墨动画，${line.replace(/[，。！？；、]/g, '')}，镜头缓慢推近，画面简洁留白，无文字无印章`;
+  const fallback = `${line.replace(/[，。！？；、]/g, '')}，环境细节持续运动，镜头缓慢推近，无文字无印章`;
   try {
     const resp: any = await createChat({
       messages: [
         {
           role: 'system',
           content:
-            '你是国风短片分镜师。把一句古诗改写成一句可拍的镜头描述，只写：主体、动作、环境、光线、镜头运动（推近/横移/上升）。中文不超过 70 字；不要解释、不要引号、不要出现“诗句”“分镜”等词；画面中不得出现任何文字、印章、字幕。',
+            '你是国风短片分镜师。把一句古诗词或古文改写成一句可拍的镜头描述，只写：主体、动作、环境动态、光线、镜头运动（推近/横移/上升）。中文不超过 70 字；不要解释、不要引号、不要出现“诗句”“分镜”等词；画面中不得出现任何文字、印章、字幕。',
         },
-        { role: 'user', content: `诗题：${title}；作者：${author}；本句：${line}` },
+        { role: 'user', content: `篇名：${title}；作者：${author}；本句：${line}` },
       ],
       temperature: 0.6,
       max_tokens: 160,
@@ -46,18 +50,17 @@ async function shotPrompt(line: string, title: string, author: string): Promise<
   }
 }
 
-/** 提交视频生成任务，返回任务 id */
-async function createTask(prompt: string): Promise<string> {
-  const r = await fetch(`${apiBase()}/videos/generations`, {
+/** 提交视频生成任务，返回任务 id（云端与本地同构契约） */
+async function createTask(ep: VideoEndpoint, prompt: string, styleKey: VideoStyleKey, imageUrl: string): Promise<string> {
+  const style = VIDEO_STYLES[styleKey];
+  const r = await fetch(videoSubmitUrl(ep), {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.ZHIPUAI_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
+    headers: videoHeaders(ep),
     body: JSON.stringify({
-      model: VIDEO_MODEL,
-      // 统一水墨国风，避免每句风格跳变
-      prompt: `中国传统水墨动画风格，宣纸质感，淡墨渲染，大面积留白，画面中不要出现任何文字、印章、字幕。画面内容：${prompt}`,
+      model: ep.model,
+      prompt: `${style.prompt}，全片保持同一视觉风格。画面中不要出现任何文字、印章、字幕。画面内容：${prompt}`,
+      // 图生视频参数：后续镜头以首镜首帧锁定人物与场景
+      image_url: imageUrl || undefined,
       size: VIDEO_SIZE,
       fps: 30,
       with_audio: false,
@@ -72,22 +75,17 @@ async function createTask(prompt: string): Promise<string> {
   return String(d.id);
 }
 
-/** 轮询异步任务直到出片（约 40–70 秒） */
-async function waitTask(id: string): Promise<{ url: string; cover: string }> {
-  for (let i = 0; i < POLL_MAX; i++) {
+/** 轮询异步任务直到出片（云端约 40–70 秒；本地 8GB 显存 CPU offload 更慢，超时更长） */
+async function waitTask(ep: VideoEndpoint, id: string): Promise<{ url: string; cover: string }> {
+  const maxPoll = ep.kind === 'local' ? POLL_MAX * 3 : POLL_MAX;
+  for (let i = 0; i < maxPoll; i++) {
     await new Promise((res) => setTimeout(res, POLL_INTERVAL_MS));
-    const r = await fetch(`${apiBase()}/async-result/${id}`, {
-      headers: { Authorization: `Bearer ${process.env.ZHIPUAI_API_KEY}` },
-    });
+    const r = await fetch(videoResultUrl(ep, id), { headers: videoHeaders(ep) });
     if (!r.ok) continue;
     const d = await r.json().catch(() => ({}));
-    const status = d?.task_status || d?.status;
-    if (status === 'SUCCESS') {
-      const first = Array.isArray(d.video_result) ? d.video_result[0] : null;
-      if (!first?.url) throw new Error('视频任务成功但未返回地址');
-      return { url: String(first.url), cover: String(first.cover_image_url || '') };
-    }
-    if (status === 'FAIL') throw new Error(`视频生成失败：${d?.error?.message || '请稍后重试'}`);
+    const parsed = parseVideoResult(d);
+    if (parsed.status === 'SUCCESS') return { url: parsed.url!, cover: parsed.cover || '' };
+    if (parsed.status === 'FAIL') throw new Error(`视频生成失败：${parsed.error || '请稍后重试'}`);
   }
   throw new Error('视频生成超时，请稍后重试');
 }
@@ -148,6 +146,9 @@ export async function POST(req: Request) {
     shot?: string;
     /** 全片统一锚点：固定人物 + 地点 + 天气 + 色调 */
     anchor?: string;
+    style?: string;
+    /** 首镜首帧：JPEG/PNG Data URL 或公网 HTTPS 图片 */
+    imageUrl?: string;
   };
   const line = typeof body.line === 'string' ? body.line.trim().slice(0, 60) : '';
   if (!line) return Response.json({ error: '缺少诗句' }, { status: 400 });
@@ -158,13 +159,25 @@ export async function POST(req: Request) {
   const title = typeof body.title === 'string' ? body.title.trim().slice(0, 30) : '古诗';
   const author = typeof body.author === 'string' ? body.author.trim().slice(0, 20) : '佚名';
   const shotInput = typeof body.shot === 'string' ? body.shot.trim().slice(0, 200) : '';
-  const anchor = typeof body.anchor === 'string' ? body.anchor.trim().slice(0, 120) : '';
+  const anchor = typeof body.anchor === 'string' ? body.anchor.trim().slice(0, 180) : '';
+  const styleKey = getVideoStyle(body.style);
+  const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+  if (imageUrl.length > 7 * 1024 * 1024) {
+    return Response.json({ error: '参考图不能超过 5MB' }, { status: 400 });
+  }
+  const isDataImage = /^data:image\/(?:png|jpeg|jpg);base64,[a-zA-Z0-9+/=]+$/.test(imageUrl);
+  const isRemoteImage = /^https:\/\//i.test(imageUrl) && imageUrl.length <= 4000;
+  if (imageUrl && !isDataImage && !isRemoteImage) {
+    return Response.json({ error: '参考图仅支持 JPEG/PNG Data URL 或公网 HTTPS 图片' }, { status: 400 });
+  }
 
   const t0 = Date.now();
+  const ep = resolveVideoEndpoint();
   try {
     const shot = shotInput || (await shotPrompt(line, title, author));
     const fullPrompt = anchor ? `${anchor}。${shot}` : shot;
-    const key = clipKeyOf(`${line}|${title}|${author}`);
+    // 风格、后端与是否使用参考帧都参与缓存，避免切换 provider 后复用错误产物
+    const key = clipKeyOf(`${ep.kind}|${styleKey}|${line}|${title}|${author}${imageUrl ? '|ref' : ''}`);
 
     const cachedUrl = await findCachedClip(key);
     if (cachedUrl) {
@@ -172,15 +185,17 @@ export async function POST(req: Request) {
         url: cachedUrl,
         cover: '',
         shot,
+        style: styleKey,
+        referenceUsed: Boolean(imageUrl),
         persisted: true,
         cached: true,
         latencyMs: Date.now() - t0,
-        model: VIDEO_MODEL,
+        model: ep.model,
       });
     }
 
-    const taskId = await createTask(fullPrompt);
-    const { url, cover } = await waitTask(taskId);
+    const taskId = await createTask(ep, fullPrompt, styleKey, imageUrl);
+    const { url, cover } = await waitTask(ep, taskId);
     const local = await persistVideo(url, key);
     const finalUrl = local || url;
 
@@ -191,7 +206,7 @@ export async function POST(req: Request) {
           kind: 'poem-video',
           prompt: `${line}｜${shot}`.slice(0, 400),
           imageUrl: cover ? cover.slice(0, 4000) : null,
-          result: { model: VIDEO_MODEL, line, shot, clip: finalUrl, persisted: Boolean(local) },
+          result: { model: ep.model, provider: ep.kind, style: styleKey, referenceUsed: Boolean(imageUrl), line, shot, clip: finalUrl, persisted: Boolean(local) },
         },
       });
     } catch (e: any) {
@@ -202,9 +217,12 @@ export async function POST(req: Request) {
       url: finalUrl,
       cover,
       shot,
+      style: styleKey,
+      referenceUsed: Boolean(imageUrl),
       persisted: Boolean(local),
       latencyMs: Date.now() - t0,
-      model: VIDEO_MODEL,
+      model: ep.model,
+      provider: ep.kind,
     });
   } catch (e: any) {
     console.error('poem-video error', e?.message || e);

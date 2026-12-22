@@ -2,11 +2,12 @@
 # -*- coding: utf-8 -*-
 """墨韵诗心 - 一键启动脚本
 
-流程：配置检查 -> MySQL 3306 -> 本地微服务（向量 8100 / 语音识别 8101 / 语音合成 8102）-> Next.js 3000
+流程：配置检查 -> MySQL 3306 -> 本地微服务（向量 8100 / 语音识别 8101 / 语音合成 8102 / 可选图生视频 8103）-> Next.js 3000
 
 用法：
     python run.py             # 启动全部（已在运行的组件复用，不重复拉起）
     python run.py --skip-bge  # 不启动 BGE 向量服务（其余照常）
+    python run.py --local-video  # 同时启动本地开源图生视频服务（需 GPU + 首次下载数 GB 模型）
     python run.py --doctor    # 环境自检与修复（数据库连接、数据导入、演示账号）
 
 说明：run.py 本身只用标准库；向量服务的解释器会自动挑选（需要 flask +
@@ -33,6 +34,7 @@ WEB_URL = "http://127.0.0.1:3000"
 EMBED_URL = "http://127.0.0.1:8100"
 ASR_URL = "http://127.0.0.1:8101"
 TTS_URL = "http://127.0.0.1:8102"
+VIDEO_URL = "http://127.0.0.1:8103"
 
 # 本地 Python 微服务：(名称, 健康检查地址, 脚本, 必需依赖)
 SERVICES = [
@@ -40,6 +42,8 @@ SERVICES = [
     ("语音识别服务", ASR_URL, "scripts/asr_server.py", ("flask", "faster_whisper")),
     ("情感语音合成", TTS_URL, "scripts/tts_server.py", ("flask", "edge_tts")),
 ]
+# 可选：本地开源图生视频（需 GPU + diffusers/torch，首次下载数 GB 权重），仅 --local-video 或 VIDEO_PROVIDER=local 时启动
+VIDEO_SERVICE = ("本地图生视频服务", VIDEO_URL, "scripts/local_video_server.py", ("flask", "diffusers", "torch"))
 
 # 与 .env.example 里给出的示例值一致，用于提示"忘了改"
 PLACEHOLDER_SECRET = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
@@ -373,12 +377,17 @@ def start_service(name: str, url: str, script_rel: str, deps: tuple[str, ...]) -
     return proc
 
 
-def start_local_services(skip_bge: bool) -> list[subprocess.Popen]:
+def start_local_services(skip_bge: bool, local_video: bool = False) -> list[subprocess.Popen]:
     procs: list[subprocess.Popen] = []
     for name, url, script, deps in SERVICES:
         if skip_bge and url == EMBED_URL:
             print("      - 跳过 BGE（--skip-bge）")
             continue
+        proc = start_service(name, url, script, deps)
+        if proc is not None:
+            procs.append(proc)
+    if local_video:
+        name, url, script, deps = VIDEO_SERVICE
         proc = start_service(name, url, script, deps)
         if proc is not None:
             procs.append(proc)
@@ -419,6 +428,7 @@ def main() -> int:
 
     ap = argparse.ArgumentParser(description="墨韵诗心一键启动")
     ap.add_argument("--skip-bge", action="store_true", help="不启动本地 BGE 向量服务")
+    ap.add_argument("--local-video", action="store_true", help="启动本地开源图生视频服务（需 GPU，首次下载数 GB 模型）")
     ap.add_argument("--no-open", action="store_true", help="启动后不自动打开浏览器")
     ap.add_argument("--doctor", action="store_true", help="只做环境自检与修复（数据库/账号），不启动服务")
     args = ap.parse_args()
@@ -455,7 +465,7 @@ def main() -> int:
         print("       如需重启，请先结束现有进程：netstat -ano | findstr :3000 后 taskkill /PID <PID> /T /F")
 
     print("[1/2] 检查本地 AI 微服务（向量 / 语音识别 / 语音合成）...")
-    procs = start_local_services(args.skip_bge)
+    procs = start_local_services(args.skip_bge, args.local_video or conf.get("VIDEO_PROVIDER", "").lower() == "local")
 
     if next_running:
         print()

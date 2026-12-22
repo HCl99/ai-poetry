@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { STYLES, CIPAI_RE } from './transferStyles';
 
 describe('STYLES 风格库完整性', () => {
-  it('五个内置风格齐全', () => {
-    expect(Object.keys(STYLES).sort()).toEqual(['dufu', 'libai', 'sushi', 'wangwei', 'wanyue']);
+  it('六个内置风格齐全', () => {
+    expect(Object.keys(STYLES).sort()).toEqual(['dufu', 'kids', 'libai', 'sushi', 'wangwei', 'wanyue']);
   });
 
   it('诗体风格无词牌，词体风格必有词牌与上下阕分界', () => {

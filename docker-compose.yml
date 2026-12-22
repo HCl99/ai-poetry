@@ -117,6 +117,32 @@ services:
     volumes:
       - model-cache:/models
 
+  # 可选：本地开源图生视频（需 NVIDIA GPU + nvidia-container-toolkit）
+  # 用 --profile gpu 启动，并在 .env 中设置 VIDEO_PROVIDER=local、LOCAL_VIDEO_URL=http://video:8103
+  video:
+    profiles: ['gpu']
+    build:
+      context: .
+      dockerfile: Dockerfile.video
+    restart: unless-stopped
+    ports:
+      - '8103:8103'
+    environment:
+      LOCAL_CPU_OFFLOAD: ${LOCAL_CPU_OFFLOAD:-1}
+      LOCAL_HF_I2V_MODEL: ${LOCAL_HF_I2V_MODEL:-THUDM/CogVideoX-2b-I2V}
+      LOCAL_HF_T2V_MODEL: ${LOCAL_HF_T2V_MODEL:-THUDM/CogVideoX-2b}
+    volumes:
+      - model-cache:/models
+      - video-output:/app/public/creations/local
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
 volumes:
   mysql-data:
   model-cache:
+  video-output:

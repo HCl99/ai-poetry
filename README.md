@@ -147,6 +147,30 @@ docker compose up -d web
 
 `REDIS_URL` 在 Compose 中默认指向 `redis://redis:6379`，因此多副本 web 共享同一份滑动窗口计数；单机裸跑时留空即可回落到内存限流。已有的 `data/ai_poetry.sql` 可在 MySQL 容器就绪后用 `docker compose exec -T mysql mysql -uroot -proot ai_poetry < data/ai_poetry.sql` 导入。
 
+### 本地开源图生视频后端（可选，替代云端 CogVideoX-Flash）
+
+「诗词动画」的视频后端通过 `VIDEO_PROVIDER` 可切换，云端与本地服务共用同一套提交 / 轮询 / 缓存 / 前端合成契约（`lib/videoProvider.ts`），切换后端不需要改业务代码：
+
+| 模式 | 配置 | 引擎 | 硬件 / 成本 |
+| --- | --- | --- | --- |
+| `cloud`（默认） | 填 `ZHIPUAI_API_KEY` | 智谱 `cogvideox-flash` | 无需 GPU，按调用计费/免费额度 |
+| `local`（可选） | `VIDEO_PROVIDER=local`，`LOCAL_VIDEO_URL=http://127.0.0.1:8103` | 本地 `CogVideoX-2B / 2B-I2V`（Diffusers） | 需 NVIDIA GPU（8GB 显存开 CPU offload 可跑，更慢），模型约 4–10GB 一次性下载，之后离线免费 |
+
+本地启动方式二选一：
+
+```bash
+# 方式一：本机 Python（需 CUDA GPU）
+pip install torch --index-url https://download.pytorch.org/whl/cu121
+pip install -r requirements-video.txt
+python run.py --local-video          # 或单独 python scripts/local_video_server.py
+
+# 方式二：Docker（需 nvidia-container-toolkit）
+docker compose --profile gpu up -d --build video
+# 同时在 .env 设置 VIDEO_PROVIDER=local、LOCAL_VIDEO_URL=http://video:8103
+```
+
+首次出片会从 HuggingFace 下载模型权重，单句分镜约 1–3 分钟（8GB 显存启用 `LOCAL_CPU_OFFLOAD=1` 时更久，路由轮询超时相应放宽到 11 分钟）；分镜仍按指纹缓存，同句不重复生成。模型 `THUDM/CogVideoX-2B*` 为 **Apache-2.0**，可商用；`scripts/local_video_server.py` 与本仓库一致采用 MIT。若本地服务未启动或依赖缺失，`/api/poem-video` 会返回明确错误而不是静默失败，此时把 `VIDEO_PROVIDER` 改回 `cloud` 即可继续用云端出片。
+
 ### 分享给他人运行（免重新导入数据）
 
 项目已内置一键打包与恢复脚本，对方电脑无需重新导入 34 万首诗词。打包分两个包：**代码包**只含源码与配置模板，**数据包**只含数据库与向量缓存；API Key 与邮箱授权码不会随包发出。
@@ -208,6 +232,7 @@ nohup python scripts/embed_server.py > embed.log 2>&1 &
 | `AUTH_SECRET` | NextAuth 密钥，生产用 `openssl rand -base64 32` 生成 |
 | `SMTP_HOST` / `SMTP_PORT` | QQ 邮箱 SMTP 服务器，默认 `smtp.qq.com:465`（SSL） |
 | `SMTP_USER` / `SMTP_PASS` | QQ 邮箱地址与 **SMTP 授权码**（在 QQ 邮箱设置中生成，不是登录密码）；用于注册验证码与找回密码 |
+| `VIDEO_PROVIDER` / `LOCAL_VIDEO_URL` / `LOCAL_CPU_OFFLOAD` | 诗词动画视频后端：`cloud`（默认，智谱 CogVideoX-Flash）或 `local`（本地开源 CogVideoX-2B-I2V，需 GPU 与 `scripts/local_video_server.py`，本地地址默认 `http://127.0.0.1:8103`）；`LOCAL_CPU_OFFLOAD=1` 适配 8GB 显存。详见第五章「本地开源图生视频后端」 |
 | `REDIS_URL` | （可选）Redis 地址，如 `redis://redis:6379`；配置后 AI 接口限流改为 Redis 共享滑动窗口，适用于多实例 / Serverless；留空或 `off` 则退回进程内内存窗口（仅单实例） |
 | `MCP_API_KEY` | （可选）MCP Server 外部访问密钥；配置后 Claude Desktop 等外部 Agent 可通过 `Authorization: Bearer` 直连 `/api/mcp` |
 | `AUTH_URL` / `AUTH_TRUST_HOST` | 应用地址与托管信任开关 |

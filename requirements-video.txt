@@ -1,0 +1,18 @@
+# 可选：本地开源图生视频服务（scripts/local_video_server.py）依赖
+# 与 requirements.txt 分开，避免纯 CPU / 无 GPU 环境被拖累安装数 GB 依赖
+#
+# 安装（建议先用 CPU 版 torch，再装其余）：
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121   # 有 NVIDIA GPU
+#   pip install -r requirements-video.txt
+#
+# 模型权重首次运行从 HuggingFace 下载（THUDM/CogVideoX-2b-I2V 约 4-10GB），需联网。
+# 许可证：CogVideoX-2B 为 Apache-2.0，可商用；请同时遵守上游模型许可。
+
+flask>=3.0
+torch>=2.1
+diffusers>=0.31.0
+transformers>=4.46
+accelerate>=1.0
+sentencepiece
+imageio[ffmpeg]
+Pillow

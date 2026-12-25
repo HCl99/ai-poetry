@@ -5,17 +5,14 @@
 import json
 import time
 
-import pymysql
+from db_config import connect
 
 DYNASTY_ORDER = ["先秦", "汉魏", "唐", "五代", "宋", "元", "清"]
 
 
 def main():
     t0 = time.time()
-    conn = pymysql.connect(
-        host="127.0.0.1", port=3306, user="root",
-        password="***REMOVED***", database="ai_poetry", charset="utf8mb4",
-    )
+    conn = connect()  # 连接参数来自环境变量 / .env（见 scripts/db_config.py）
     cur = conn.cursor()
 
     cur.execute("SELECT `char` FROM imagery")

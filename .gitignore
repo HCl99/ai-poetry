@@ -60,3 +60,10 @@ scripts/_shots/
 /run.err.log
 /.share/
 /.screenshots/
+
+# 本地环境备份 / 建缓存备份（可能含密钥，绝不入库）
+.env*.bak*
+*.bundle
+.next_stale_bak/
+.next-old*/
+.next_*_bak/

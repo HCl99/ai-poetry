@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """核查 poems.source_file 分布 + annotations 来源"""
-import pymysql
+from db_config import connect
 
-conn = pymysql.connect(host='127.0.0.1', user='root', password='***REMOVED***',
-                       database='ai_poetry', charset='utf8mb4')
+# 连接参数来自环境变量 / 项目根目录 .env（见 scripts/db_config.py）
+conn = connect()
 cur = conn.cursor()
 
 print('=== poems.source_file 分布 ===')

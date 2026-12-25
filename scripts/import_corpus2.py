@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
 """补充导入：五代诗词(子目录)、纳兰性德、曹操诗集"""
 import json
+import os
 from pathlib import Path
 
-import pymysql
 from opencc import OpenCC
 
-ROOT = Path(r'c:\Users\Lenovo\Desktop\传智杯\chinese-poetry-master')
+from db_config import connect
+
+# 语料目录：优先 CHINESE_POETRY_DIR，默认取项目上级目录的 chinese-poetry-master
+ROOT = Path(os.getenv('CHINESE_POETRY_DIR', Path(__file__).resolve().parent.parent.parent / 'chinese-poetry-master'))
 cc = OpenCC('t2s')
 
-conn = pymysql.connect(host='127.0.0.1', user='root', password='***REMOVED***',
-                       database='ai_poetry', charset='utf8mb4', autocommit=False)
+conn = connect(autocommit=False)
 cur = conn.cursor()
 
 cur.execute("SELECT author, paragraphs_simp FROM poems")

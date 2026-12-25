@@ -12,14 +12,11 @@
   8) 占位条目「空。」（原书未收录正文）。
 
 用法：python scripts/fix_corpus_punct.py
-     （连接参数取自下方常量，与 scripts/db_check.py 保持一致）
+     （连接参数读取环境变量 / 项目根目录 .env，见 scripts/db_config.py）
 """
 import json
 import re
-import pymysql
-
-DB = dict(host='127.0.0.1', user='root', password='***REMOVED***',
-          database='ai_poetry', charset='utf8mb4')
+from db_config import connect
 
 TRAIL = '？！，；：、'
 _DUP = re.compile(r'([？！，；：、])\1+')
@@ -60,7 +57,7 @@ def fix_arr(arr):
 
 
 def main():
-    conn = pymysql.connect(**DB)
+    conn = connect()
     w = conn.cursor()
 
     w.execute("UPDATE poems SET title = REPLACE(title, '・', '·') WHERE title LIKE '%・%'")

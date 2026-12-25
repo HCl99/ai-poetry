@@ -121,13 +121,13 @@ npm run dev                        # http://localhost:3000
 
 > **语料路径说明**：`scripts/import_to_mysql.py` 顶部的 `TANG_DIR` 默认指向与项目同级的 `chinese-poetry-master/全唐诗` 目录。请先克隆 chinese-poetry 仓库到项目同级目录，或按需修改该变量。
 
-### 部署（生产）
+### 部署
 
 ```bash
 npm run build && npm run start   # Next.js 生产服务（端口 3000）
 ```
 
-### Docker Compose 一键部署（推荐多实例 / 无本地 Python 环境）
+### Docker Compose 一键部署
 
 代码内置 MySQL + Redis + Next.js 的 Compose 编排，`migrate` 服务会对全新数据库执行 `prisma db push`；BGE / ASR / TTS 三个 Python 微服务放在可选 `ai` profile 中，默认不启动，避免首次部署就下载约 1.7GB 模型。
 
@@ -148,7 +148,7 @@ docker compose up -d web
 
 `REDIS_URL` 在 Compose 中默认指向 `redis://redis:6379`，因此多副本 web 共享同一份滑动窗口计数；单机裸跑时留空即可回落到内存限流。已有的 `data/ai_poetry.sql` 可在 MySQL 容器就绪后用 `docker compose exec -T mysql mysql -uroot -proot ai_poetry < data/ai_poetry.sql` 导入。
 
-### 本地开源图生视频后端（可选，替代云端 CogVideoX-Flash）
+### 本地开源图生视频后端
 
 「诗词动画」的视频后端通过 `VIDEO_PROVIDER` 可切换，云端与本地服务共用同一套提交 / 轮询 / 缓存 / 前端合成契约（`lib/videoProvider.ts`），切换后端不需要改业务代码：
 
@@ -172,7 +172,7 @@ docker compose --profile gpu up -d --build video
 
 首次出片会从 HuggingFace 下载模型权重，单句分镜约 1–3 分钟（8GB 显存启用 `LOCAL_CPU_OFFLOAD=1` 时更久，路由轮询超时相应放宽到 11 分钟）；分镜仍按指纹缓存，同句不重复生成。模型 `THUDM/CogVideoX-2B*` 为 **Apache-2.0**，可商用；`scripts/local_video_server.py` 与本仓库一致采用 MIT。若本地服务未启动或依赖缺失，`/api/poem-video` 会返回明确错误而不是静默失败，此时把 `VIDEO_PROVIDER` 改回 `cloud` 即可继续用云端出片。
 
-### 分享给他人运行（免重新导入数据）
+### 分享给他人运行
 
 项目已内置一键打包与恢复脚本，对方电脑无需重新导入 34 万首诗词。打包分两个包：**代码包**只含源码与配置模板，**数据包**只含数据库与向量缓存；API Key 与邮箱授权码不会随包发出。
 
@@ -331,7 +331,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 - **可控性与兜底**：登录鉴权、参数校验、JSON / 分节解析容错、异常统一回传错误事件、前端错误边界与重试。
 - **内容安全：输入/输出双向过滤 + 违规兜底**：服务端统一词库（不暴露到 UI），对 prompt injection / 越狱、色情低俗、血腥暴力、仇恨歧视、违法交易等明确语境做输入拦截（返回 400）；流式生成中按最近 2000 字滚动校验，命中即中断并回传安全提示，兼顾古诗词中「杀人」「血」「死」「酒」「妓」等正常字词不误杀。
 
-## 九、工程化（可复现证据）
+## 九、工程化
 
 ### 9.1 类型与测试
 
@@ -359,7 +359,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 
 `.github/workflows/ci.yml` 在每次 push / PR 时依次执行：MySQL 8 service 起库 → `npm ci` → `prisma validate && generate` → `prisma db push` → 导入 `e2e/seed.sql` → `tsc --noEmit` → `npm run lint` → `npm test` → `npm run build` → Playwright 关键回归（周报指标 / RBAC / 帖子审核闭环），任一步失败即红灯。构建与 E2E 使用 dummy 环境变量，不依赖真实模型密钥或 Python 微服务。
 
-### 9.3 构建体积（`next build`，2026-11 实测）
+### 9.3 构建体积
 
 - 全站共享 chunk **87.2 kB**（First Load JS shared by all），Middleware 77.2 kB。
 - 主要页面 First Load JS：首页 87.3 kB、登录 98.2 kB、工作台注解 102 kB、AI 助手 102 kB、意象图谱 104 kB，全部页面落在 **87–104 kB** 区间。
@@ -367,7 +367,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 - 大依赖按需加载：分享卡合成的 `html2canvas`（约 200 kB）通过 `await import('html2canvas')` 动态引入，仅点击「生成分享图」时才下载；格律字典 `xinyun.json`（约 138 KB）同样在点击「端侧格律校验 / 生成本周诗笺」后才加载，风格迁移页 First Load 由 220 kB 降至约 100 kB，研习周报页约 92 kB。
 - 包体构成图：`@next/bundle-analyzer` 生成的静态报告见 [docs/evidence/bundle-client.html](docs/evidence/bundle-client.html)（复现：`$env:ANALYZE='true'; $env:NEXT_DIST_DIR='.next-analyze'; npx next build`，报告输出到 `.next-analyze/analyze/client.html`）。
 
-### 9.4 首屏性能（Lighthouse 12.2.1，移动端默认节流：4× CPU / 1.6 Mbps，生产构建）
+### 9.4 首屏性能
 
 | 指标 | 优化后（3 轮中位数） | 优化前（Google Fonts CDN） |
 | --- | --- | --- |
@@ -389,7 +389,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 
 > 复现命令：`NEXT_DIST_DIR=.next-build npx next build && NEXT_DIST_DIR=.next-build npx next start -p 3001`，再用 Lighthouse 打开 `http://localhost:3001/login`。
 
-### 9.5 AI 用量与单位成本（真实 usage，非估算）
+### 9.5 AI 用量与单位成本
 
 - 新增 `ai_usage` 表（`prisma/schema.prisma`），在注解、追问、风格迁移、周报诗笺四处读取模型返回的 `usage` 并逐次落库；字段为 feature / model / prompt_tokens / completion_tokens / latency_ms，缺 usage 时不写，避免混入估算值。
 - 生产构建实测（2026-11）：四维注解 **1,394 tokens/次**（6 次均值）、注解追问 **924**（3 次）、风格创作 **2,370**（20 首，含格律重写）、本周诗笺 **1,266**（1 首 2 轮）。
@@ -416,13 +416,12 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 
 ## 十一、团队信息
 
-> 请参赛同学在提交前补充。
-
 | 角色 | 姓名 | 学校 / 专业 | 分工 |
 | --- | --- | --- | --- |
-| 队长 |  |  |  |
-| 队员 |  |  |  |
-| 指导老师 |  |  |  |
+| 队长 | 隆妍娟 | 湖南人文科技学院 / 计算机科学与技术 | 产品与前端 |
+| 队员 | 王文倩 | 湖南人文科技学院 / 计算机科学与技术 | AI 应用与后端开发 |
+| 队员 | 李佳慧 | 湖南人文科技学院 / 计算机科学与技术 | 前端与交互设计 |
+| 指导老师 | 彭自立 | 湖南人文科技学院 | 技术方案指导 |
 
 ## 十二、许可与致谢
 

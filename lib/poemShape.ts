@@ -31,7 +31,7 @@ export function shapeOf(sents: string[]): string {
  *  1) 把挤在同一行的多句按句末标点拆开，做到「一句一行」；
  *  2) 词作首行补上词牌名，并与正文之间留一空行；
  *  3) 词作上下阕之间留一空行。
- * 模型（glm-4-flash）常不按提示换行或漏写词牌名，此处做确定性兜底。
+ * 模型可能不按提示换行或漏写词牌名，此处做确定性兜底。
  */
 export function normalizePoem(
   raw: string,

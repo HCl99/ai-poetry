@@ -4,7 +4,7 @@ import { retrieveForPoem } from '@/lib/poemRetrieve';
 import { checkCitations } from '@/lib/citationCheck';
 import { SSE_HEADERS, sseEvent } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 
 export const dynamic = 'force-dynamic';
@@ -93,7 +93,7 @@ ${bioCtx ? `诗人小传：${bioCtx}\n` : ''}${relatedCtx ? `语义相似诗篇�
 【格律分析】（120字以内）`;
 
             const resp = await client.chat.completions.create({
-              model: 'glm-4-flash',
+              model: TEXT_MODEL,
               messages: [
                 { role: 'system', content: '你是古典文学研究专家，严格使用【小节名】标记分节输出，不输出任何额外内容。' },
                 { role: 'user', content: prompt },
@@ -117,7 +117,7 @@ ${bioCtx ? `诗人小传：${bioCtx}\n` : ''}${relatedCtx ? `语义相似诗篇�
                 poemId: poem.id,
                 retrievedChunks: related.map((x) => ({ id: x.id, score: x.score })),
                 answer: full.slice(0, 4000),
-                model: 'glm-4-flash',
+                model: TEXT_MODEL,
                 latencyMs,
               },
             });

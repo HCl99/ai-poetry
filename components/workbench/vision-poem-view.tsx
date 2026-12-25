@@ -4,7 +4,6 @@ import { useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertCircle,
-  ArrowRight,
   CheckCircle2,
   Copy,
   Download,
@@ -205,19 +204,11 @@ export function VisionPoemView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-brush text-3xl text-ink-black">以图赋诗</h1>
-          <p className="mt-1.5 font-ui text-sm text-ink-soft">
-            上传一张照片或一段短视频，AI 先读懂画面，再按你选的诗人风格与固定体裁现场作一首新诗
-          </p>
-        </div>
-        <Link
-          href="/workbench/vision"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-c px-3 py-2 font-ui text-xs text-ink-mid transition-ink hover:border-ink-mid hover:text-ink-deep"
-        >
-          想找库内相似诗篇？去「以图搜诗」<ArrowRight className="h-3.5 w-3.5" />
-        </Link>
+      <div>
+        <h1 className="font-brush text-3xl text-ink-black">以图赋诗</h1>
+        <p className="mt-1.5 font-ui text-sm text-ink-soft">
+          上传一张照片或一段短视频，AI 先读懂画面，再按你选的诗人风格与固定体裁现场作一首新诗
+        </p>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

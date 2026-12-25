@@ -1,7 +1,6 @@
 import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
-import { getAiClient } from '@/lib/aiClient';
-import { createChat } from '@/lib/aiFallback';
+import { getAiClient, getTextAiClient, TEXT_MODEL } from '@/lib/aiClient';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput, screenOutput } from '@/lib/content-filter';
 import { retrieveStyleExemplars } from '@/lib/styleExemplars';
@@ -23,7 +22,7 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 90;
 
 const MODEL_VISION = 'glm-4v-flash';
-const MODEL_WRITE = 'glm-4.5-flash';
+const MODEL_WRITE = TEXT_MODEL;
 const IMAGE_PREFIX = /^data:image\/(png|jpeg|webp);base64,/;
 const MAX_BASE64_CHARS = 5_600_000;
 const MAX_TOTAL_BASE64_CHARS = 9_600_000;
@@ -73,6 +72,7 @@ export async function POST(req: Request) {
   const t0 = Date.now();
   const steps: Step[] = [];
   const client = getAiClient();
+  const textClient = getTextAiClient();
 
   /* ---- 阶段 1：识图一次，所有版本共用同一份画面描述 ---- */
   const preface =
@@ -96,7 +96,7 @@ export async function POST(req: Request) {
       ],
       temperature: 0.3,
       max_tokens: 500,
-    });
+    }, { timeout: 30_000, maxRetries: 0 });
     const raw = (resp.choices?.[0]?.message?.content || '').slice(0, 2000);
     analysis = parseVisionAnalysis(raw);
     if (!analysis) {
@@ -144,17 +144,17 @@ export async function POST(req: Request) {
       }
       let raw = '';
       try {
-        const resp = await createChat(
+        const resp = await textClient.chat.completions.create(
           {
+            model: MODEL_WRITE,
             messages: [
               { role: 'system', content: KIDS_SYS },
               { role: 'user', content: user },
             ],
             temperature: angle.temperature,
             max_tokens: 160,
-            thinking: { type: 'disabled' },
           },
-          MODEL_WRITE,
+          { timeout: 25_000, maxRetries: 0 },
         );
         raw = resp.choices?.[0]?.message?.content || '';
       } catch (e: any) {

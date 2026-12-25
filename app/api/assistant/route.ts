@@ -6,7 +6,7 @@ import { rerankTopN } from '@/lib/reranker';
 import { SSE_HEADERS, sseEvent } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput, createOutputGuard, SAFE_REPLY } from '@/lib/content-filter';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 
 export const dynamic = 'force-dynamic';
@@ -14,7 +14,7 @@ export const maxDuration = 60;
 
 const client = getAiClient();
 
-const MODEL = 'glm-4-flash';
+const MODEL = TEXT_MODEL;
 
 /** F4 AI 助手：多轮自由对话，诗词知识库作为可选增强，无主题限制 */
 export async function POST(req: Request) {
@@ -86,11 +86,14 @@ export async function POST(req: Request) {
           }
         } else {
           send('step', { label: '检索诗词知识库', detail: '向量服务不可用，降级为关键词检索', phase: 'retrieve' });
-          // 降级：LIKE 关键词检索
+          // 降级：优先识别《诗题》，避免把“李白的静夜思表达了”等整段问句当作关键词
+          const quotedTitles = [...q.matchAll(/《([^《》]{1,30})》/g)].map((m) => m[1]).slice(0, 3);
           const kw = q.replace(/[《》？！?!,，。.\s]/g, '').slice(0, 8);
-          if (kw) {
+          if (quotedTitles.length || kw) {
             const rows = await prisma.poem.findMany({
-              where: { OR: [{ title: { contains: kw } }, { author: { contains: kw } }] },
+              where: quotedTitles.length
+                ? { OR: quotedTitles.map((title) => ({ title: { contains: title } })) }
+                : { OR: [{ title: { contains: kw } }, { author: { contains: kw } }] },
               take: 5,
               select: { id: true, title: true, author: true, dynasty: true, paragraphsSimp: true },
             });

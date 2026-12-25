@@ -1,6 +1,6 @@
 import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
-import { getAiClient } from '@/lib/aiClient';
+import { getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 import { createChat } from '@/lib/aiFallback';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput, screenOutput } from '@/lib/content-filter';
@@ -24,7 +24,7 @@ export const maxDuration = 60;
 
 const MODEL_VISION = 'glm-4v-flash';
 /** 创作模型与风格迁移保持一致：4.5-flash 中文创作质量更稳，且同属免费档 */
-const MODEL_WRITE = 'glm-4.5-flash';
+const MODEL_WRITE = TEXT_MODEL;
 const IMAGE_PREFIX = /^data:image\/(png|jpeg|webp);base64,/;
 /** data URL 中 base64 部分上限：单帧约 4MB 原始图片 */
 const MAX_BASE64_CHARS = 5_600_000;
@@ -36,7 +36,6 @@ type Step = { label: string; detail: string };
 /**
  * 以图赋诗：GLM-4V 识图 → 提炼实景描述 → 按选定诗人风格与固定体裁创作
  * → 体裁/内容/格律三重校验，不过则带原因重写（最多 3 轮）。
- * 与「以图搜诗」的区别：这里真的生成新诗，而不是反查库内诗篇。
  */
 export async function POST(req: Request) {
   const session = await auth();
@@ -80,7 +79,7 @@ export async function POST(req: Request) {
   const steps: Step[] = [];
   const client = getAiClient();
 
-  /* ---- 阶段 1：GLM-4V 识图（视频则综合多帧），严格 JSON（与以图搜诗同一套口径） ---- */
+  /* ---- 阶段 1：GLM-4V 识图（视频则综合多帧），严格 JSON ---- */
   const preface =
     mediaKind === 'video'
       ? `这是同一段视频按时间顺序抽取的 ${images.length} 帧画面。请综合这些帧识别其中的诗词意象；scene 用一句话写清画面内容以及正在发生的变化或动作。`

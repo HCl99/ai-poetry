@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseVisionAnalysis, visionSceneText } from '../visionAnalyze';
 
-/** 以图搜诗 / 以图赋诗共用的识图解析：宽松定位 JSON，字段做长度与字符收敛 */
+/** 多模态创作共用的识图解析：宽松定位 JSON，字段做长度与字符收敛 */
 describe('parseVisionAnalysis', () => {
   it('解析标准 JSON', () => {
     const a = parseVisionAnalysis('{"imagery":["月","舟"],"mood":"清冷孤寂","scene":"月下一叶孤舟","keywords":["夜江"]}');

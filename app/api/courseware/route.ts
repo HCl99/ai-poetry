@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { embedText } from '@/lib/embedding';
 import { hybridCoarse, vectorCorpusSize } from '@/lib/vectorStore';
 import { checkAiRateLimit } from '@/lib/rateLimit';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 import { executeMcpTool } from '@/lib/mcp';
 
 export const dynamic = 'force-dynamic';
@@ -94,7 +94,7 @@ ${bioCtx ? `\n【诗人小传】${bioCtx}\n` : ''}${relatedCtx ? `\n【同类诗
 
   try {
     const resp = await client.chat.completions.create({
-      model: 'glm-4-flash',
+      model: TEXT_MODEL,
       messages: [
         { role: 'system', content: '你是资深语文教师与古典文学专家，输出 Markdown 教学课件。内容忠实原诗与史实，语言面向中学生，简明实用。' },
         { role: 'user', content: prompt },

@@ -204,7 +204,7 @@ export default async function DashboardPage() {
                 最近一次：检索 {(poemTotal / 10000).toFixed(1)} 万首 → 命中 {(agentLogs[0].retrievedChunks as string[] | null)?.length ?? 0} 篇 → 引用 {(agentLogs[0].answer?.match(/《/g) || []).length} 处
               </span>
               <span style={{ color: 'color-mix(in srgb, var(--on-image) 40%, transparent)' }}>|</span>
-              <span>{agentLogs[0].model || 'glm-4-flash'} · {((agentLogs[0].latencyMs ?? 0) / 1000).toFixed(1)}s</span>
+              <span>{agentLogs[0].model || 'deepseek-chat'} · {((agentLogs[0].latencyMs ?? 0) / 1000).toFixed(1)}s</span>
             </div>
           </details>
         )}

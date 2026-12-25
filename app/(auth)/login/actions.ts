@@ -16,7 +16,7 @@ export async function authenticate(formData: FormData): Promise<string> {
     await signIn('credentials', {
       account: formData.get('account'),
       password: formData.get('password'),
-      // 成功不在服务端 redirect：交由客户端展示「✓ 正在进入诗境」成功态后自行 router.push('/home')
+      // 成功不在服务端 redirect：客户端展示成功态后直接进入 /workbench
       redirect: false,
     });
     return '';

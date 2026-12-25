@@ -53,9 +53,9 @@ export function LoginForm() {
           const r = await fetch('/api/auth/session', { credentials: 'include' });
           const s = await r.json();
           if (s?.user?.role === 'admin') router.push('/admin');
-          else router.push('/home');
+          else router.push('/workbench');
         } catch {
-          router.push('/home');
+          router.push('/workbench');
         }
       }, 700);
     } catch {

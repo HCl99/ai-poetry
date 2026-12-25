@@ -459,7 +459,7 @@ input[type='password']::-ms-clear {
   .anim-scroll-poem p, .anim-scroll-poem span { animation: none !important; }
 }
 
-/* ===== v2.5 系统首页 / 欢迎卡：古典水墨图景缓慢推移（Ken Burns） ===== */
+/* ===== 工作台欢迎卡：古典水墨图景缓慢推移（Ken Burns） ===== */
 @keyframes inkPanZoom {
   0% { transform: scale(1.1) translate3d(0, 0, 0); }
   50% { transform: scale(1.18) translate3d(-1.8%, -1.4%, 0); }

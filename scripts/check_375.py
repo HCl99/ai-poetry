@@ -15,7 +15,6 @@ PAGES = [
     ('/workbench/explore', True),
     ('/workbench/annotate', True),
     ('/workbench/transfer', True),
-    ('/workbench/vision', True),
     ('/workbench/assistant', True),
     ('/workbench/stats', True),
     ('/workbench/graph', True),

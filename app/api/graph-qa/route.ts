@@ -4,7 +4,7 @@ import { checkAiRateLimit } from '@/lib/rateLimit';
 import { AGENT_TOOLS, executeAgentTool } from '@/lib/agentTools';
 import { checkCitations } from '@/lib/citationCheck';
 import { screenInput } from '@/lib/content-filter';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -34,7 +34,7 @@ export async function POST(req: Request) {
 
   const q = question.trim().slice(0, 100);
   const t0 = Date.now();
-  const model = 'glm-4-flash';
+  const model = TEXT_MODEL;
 
   const stream = new ReadableStream({
     async start(controller) {

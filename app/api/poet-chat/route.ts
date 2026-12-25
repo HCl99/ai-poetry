@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { SSE_HEADERS, sseEvent } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput } from '@/lib/content-filter';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -44,10 +44,18 @@ export async function POST(req: Request) {
   const workTitles = works.map((w) => `《${w.title}》`).join('、');
 
   const t0 = Date.now();
-  const model = 'glm-4-flash';
+  const model = TEXT_MODEL;
+  let closed = false;
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (event: string, data: unknown) => controller.enqueue(sseEvent(event, data));
+      const send = (event: string, data: unknown) => {
+        if (closed) return;
+        try {
+          controller.enqueue(sseEvent(event, data));
+        } catch {
+          closed = true;
+        }
+      };
       try {
         const sys = `你现在是${bio?.dynasty || '古'}诗人「${poet}」本人，在「墨韵诗心」平台与一位现代访客对谈。
 
@@ -87,13 +95,22 @@ ${worksCtx}
             send('delta', { text: delta });
           }
         }
-        send('done', { latencyMs: Date.now() - t0, model });
+        send('done', { latencyMs: Date.now() - t0, model, sourceCount: works.length });
       } catch (e: any) {
         console.error('poet-chat error', e?.message || e);
         send('error', { error: '对话生成失败，请重试' });
       } finally {
-        controller.close();
+        if (!closed) {
+          try {
+            controller.close();
+          } catch {
+            closed = true;
+          }
+        }
       }
+    },
+    cancel() {
+      closed = true;
     },
   });
 

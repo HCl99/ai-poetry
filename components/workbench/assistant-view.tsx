@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Bot, Check, ChevronDown, Loader2, Menu, Plus, Send, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, Copy, Loader2, Menu, MessageCircle, Plus, Send, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { useToast, Toast } from '@/components/toast';
 import { VoiceInputButton } from '@/components/voice-input-button';
 import { sseEvents } from '@/lib/sse';
@@ -25,14 +25,12 @@ interface Conversation { id: string; title: string; createdAt: string; messages:
 const STORE_KEY = 'assistant-conversations';
 
 const QUICK_ASKS = [
-  '李白的《静夜思》表达了怎样的情感？',
-  '“明月”意象在唐诗中有哪些经典用法？',
-  '帮我写一首描写春天的七言绝句',
-  '“春风又绿江南岸”的“绿”字好在哪里？',
-  '推荐几首适合中秋读的古诗',
-  '为什么苏东坡的词风格与柳永不同？',
-  '解释一下"采菊东篱下，悠然见南山"',
-  '唐诗和宋词在形式上有什么区别？',
+  { title: '读懂《静夜思》', desc: '从明月与故乡，逐句读懂诗中情感', prompt: '李白的《静夜思》表达了怎样的情感？' },
+  { title: '聊聊“明月”', desc: '看看明月意象在唐诗中的经典用法', prompt: '“明月”意象在唐诗中有哪些经典用法？' },
+  { title: '写一首春日七绝', desc: '给一个主题，得到一首可修改的诗稿', prompt: '帮我写一首描写春天的七言绝句' },
+  { title: '品味一个“绿”字', desc: '读懂“春风又绿江南岸”的炼字之妙', prompt: '“春风又绿江南岸”的“绿”字好在哪里？' },
+  { title: '中秋主题选诗', desc: '按节日与心情，找到适合此刻的诗篇', prompt: '推荐几首适合中秋读的古诗' },
+  { title: '比较苏轼与柳永', desc: '从题材、语言和气质理解两种词风', prompt: '为什么苏东坡的词风格与柳永不同？' },
 ];
 
 /** Agent 工作流的四个阶段（与服务端 SSE step 事件一一对应） */
@@ -82,8 +80,8 @@ export function AssistantView() {
   }, []);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages]);
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: busy ? 'auto' : 'smooth' });
+  }, [messages, busy]);
 
   function persist(next: ChatMsg[], id?: string, title?: string) {
     const cid = id || activeId;
@@ -222,25 +220,43 @@ export function AssistantView() {
         >
           <Plus className="h-4 w-4" /> 新对话
         </button>
-        <div className="paper-card min-h-0 flex-1 overflow-y-auto p-2">
-          {convs.length === 0 ? (
-            <p className="p-4 text-center font-ui text-xs text-ink-soft">暂无历史会话</p>
-          ) : (
-            convs.map((c) => (
-              <button
-                key={c.id}
-                onClick={() => openConv(c)}
-                className="group flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left transition-ink hover:bg-[rgba(107,142,123,0.08)]"
-                style={activeId === c.id ? { background: 'var(--btn-bg)', color: 'var(--btn-text)' } : undefined}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-ui text-xs" style={activeId === c.id ? undefined : { color: 'var(--ink-deep)' }}>{c.title}</span>
-                  <span className="block font-ui text-[10px] text-ink-soft">{new Date(c.createdAt).toLocaleDateString()}</span>
-                </span>
-                <Trash2 className="h-3.5 w-3.5 shrink-0 text-ink-soft opacity-0 transition-ink group-hover:opacity-100" onClick={(e) => removeConv(e, c.id)} />
-              </button>
-            ))
-          )}
+        <div className="paper-card flex min-h-0 flex-1 flex-col p-2.5">
+          <div className="mb-2 flex items-center justify-between px-1.5 py-1">
+            <span className="font-ui text-xs font-medium text-ink-deep">对话记录</span>
+            <span className="rounded-full bg-[var(--inset)] px-2 py-0.5 font-ui text-[10px] text-ink-soft">{convs.length} / 20</span>
+          </div>
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">
+            {convs.length === 0 ? (
+              <div className="flex h-full min-h-32 flex-col items-center justify-center px-4 text-center">
+                <MessageCircle className="mb-2 h-6 w-6 text-ink-soft opacity-60" />
+                <p className="font-ui text-xs text-ink-soft">还没有对话</p>
+                <p className="mt-1 font-ui text-[10px] leading-relaxed text-ink-soft">从一个推荐问题开始吧</p>
+              </div>
+            ) : (
+              convs.map((c) => (
+                <div
+                  key={c.id}
+                  className="group flex items-center rounded-xl transition-ink hover:bg-[rgba(107,142,123,0.08)]"
+                  style={activeId === c.id ? { background: 'rgba(107,142,123,0.14)' } : undefined}
+                >
+                  <button onClick={() => openConv(c)} className="min-w-0 flex-1 rounded-xl px-3 py-3 text-left">
+                    <span className="block truncate font-ui text-[13px] font-medium text-ink-deep">{c.title}</span>
+                    <span className="mt-1 block font-ui text-[10px] text-ink-soft">
+                      {new Date(c.createdAt).toLocaleDateString()} · {c.messages.filter((m) => m.role === 'user').length} 次提问
+                    </span>
+                  </button>
+                  <button
+                    onClick={(e) => removeConv(e, c.id)}
+                    className="mr-2 rounded-lg p-1.5 text-ink-soft opacity-0 transition-ink hover:bg-[rgba(166,124,124,0.1)] hover:text-[#A67C7C] focus:opacity-100 group-hover:opacity-100"
+                    aria-label={`删除会话：${c.title}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <p className="px-1.5 pb-1 pt-3 text-center font-ui text-[10px] text-ink-soft">会话保存在本机浏览器</p>
         </div>
       </aside>
 
@@ -251,8 +267,11 @@ export function AssistantView() {
             <Bot className="h-5 w-5" />
           </span>
           <div>
-            <h1 className="font-ui text-[15px] font-medium leading-tight text-ink-deep">AI 助手</h1>
-            <p className="font-ui text-[11px] leading-tight text-ink-soft">自由对话 · 诗词知识库随时参考</p>
+            <h1 className="font-ui text-base font-semibold leading-tight text-ink-deep">AI 助手</h1>
+            <p className="mt-0.5 font-ui text-xs leading-tight text-ink-soft">诗词解答 · 创作灵感 · 自由交流</p>
+          </div>
+          <div className="ml-3 hidden items-center gap-1.5 rounded-full border border-light bg-[var(--inset)] px-2.5 py-1 font-ui text-[10px] text-ink-mid lg:flex">
+            <span className="h-1.5 w-1.5 rounded-full bg-sage" /> DeepSeek · 知识库增强
           </div>
           <div className="ml-auto flex items-center gap-2">
             {active && <span className="hidden truncate font-ui text-xs text-ink-soft sm:block">{active.title}</span>}
@@ -274,22 +293,25 @@ export function AssistantView() {
           </div>
         </header>
 
-        <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+          <div className={`mx-auto w-full max-w-4xl ${messages.length === 0 ? 'h-full' : 'space-y-5'}`}>
           {messages.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center py-8">
-              <span className="flex h-14 w-14 items-center justify-center rounded-full text-white shadow-ink" style={{ background: 'var(--brand-grad)' }}>
-                <Sparkles className="h-7 w-7" />
+            <div className="flex h-full w-full flex-col items-center justify-center py-6 text-center sm:py-10">
+              <span className="flex h-14 w-14 items-center justify-center rounded-2xl text-white shadow-ink" style={{ background: 'var(--brand-grad)' }}>
+                <Sparkles className="h-6 w-6" />
               </span>
-              <p className="mt-4 font-brush text-2xl text-ink-deep">随心而问 · 答无定界</p>
-              <p className="mt-1 font-ui text-sm text-ink-soft">诗词、文学、生活、创作…都可以聊</p>
-              <div className="mt-6 grid w-full max-w-md grid-cols-1 gap-2 sm:grid-cols-2">
+              <p className="mt-4 font-ui text-[11px] font-medium tracking-[0.18em] text-sage">DEEPSEEK · 诗词知识库增强</p>
+              <h2 className="mt-2 font-brush text-3xl text-ink-deep">今天，想聊哪一首诗？</h2>
+              <p className="mt-2 max-w-lg font-ui text-sm leading-6 text-ink-soft">可以逐句赏析、查找意象、比较诗人，也可以从一个场景开始创作。</p>
+              <div className="mt-7 grid w-full max-w-2xl grid-cols-1 gap-3 text-left sm:grid-cols-2">
                 {QUICK_ASKS.map((q) => (
                   <button
-                    key={q}
-                    onClick={() => send(q)}
-                    className="rounded-xl border border-c px-4 py-3 text-left font-ui text-xs leading-relaxed text-ink-mid transition-ink hover:bg-paper-dark"
+                    key={q.title}
+                    onClick={() => send(q.prompt)}
+                    className="group rounded-2xl border border-c bg-[var(--paper)] px-4 py-4 transition-ink hover:-translate-y-0.5 hover:border-sage hover:shadow-ink"
                   >
-                    {q}
+                    <span className="block font-ui text-sm font-medium text-ink-deep transition-ink group-hover:text-sage">{q.title}</span>
+                    <span className="mt-1.5 block font-ui text-xs leading-5 text-ink-soft">{q.desc}</span>
                   </button>
                 ))}
               </div>
@@ -298,13 +320,16 @@ export function AssistantView() {
             messages.map((m, i) =>
               m.role === 'user' ? (
                 <div key={i} className="flex justify-end">
-                  <div className="max-w-[80%] rounded-2xl rounded-br-md px-4 py-2.5 font-ui text-sm leading-relaxed text-white" style={{ background: 'var(--btn-bg)' }}>
+                  <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md px-4 py-3 font-ui text-sm leading-6 text-white shadow-sm sm:max-w-[75%]" style={{ background: 'var(--btn-bg)' }}>
                     {m.content}
                   </div>
                 </div>
               ) : (
-                <div key={i} className="flex justify-start">
-                  <div className="max-w-[85%] space-y-2">
+                <div key={i} className="flex items-start gap-2.5">
+                  <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--inset)] text-sage">
+                    <Bot className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 max-w-[92%] flex-1 space-y-2.5">
                         {/* 工作流阶段由服务端下发的 phase 字段驱动（不再匹配中文文案） */}
                         {(m.steps?.length || (busy && i === messages.length - 1)) && (() => {
                           const streaming = busy && i === messages.length - 1;
@@ -386,8 +411,18 @@ export function AssistantView() {
                     })()}
                     {/* 回答正文 */}
                     {m.content && (
-                      <div className="rounded-2xl rounded-bl-md px-4 py-3 font-ui text-sm leading-relaxed text-ink-deep" style={{ background: 'var(--inset)', whiteSpace: 'pre-line' }}>
-                        {m.content}
+                      <div className="rounded-2xl rounded-bl-md border border-light px-4 py-3.5" style={{ background: 'var(--inset)' }}>
+                        <div className="whitespace-pre-wrap break-words font-ui text-[15px] leading-7 text-ink-deep">{m.content}</div>
+                        {(!busy || i !== messages.length - 1) && (
+                          <div className="mt-2 flex justify-end border-t border-light pt-2">
+                            <button
+                              onClick={() => void navigator.clipboard.writeText(m.content).then(() => show('回答已复制')).catch(() => show('复制失败，请手动选择文字'))}
+                              className="flex items-center gap-1 rounded-lg px-2 py-1 font-ui text-[11px] text-ink-soft transition-ink hover:bg-paper-dark hover:text-ink-deep"
+                            >
+                              <Copy className="h-3.5 w-3.5" /> 复制回答
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                     {m.error && (
@@ -443,45 +478,52 @@ export function AssistantView() {
               ),
             )
           )}
+          </div>
         </div>
 
         {/* 输入区 */}
-        <div className="border-t border-light p-4">
-          <div className="flex items-end gap-2">
-            <VoiceInputButton
-              onText={(t) => setInput((prev) => (prev ? `${prev}${t}` : t))}
-              onError={show}
-            />
-            <textarea
-              className="max-h-28 min-h-[42px] flex-1 resize-none rounded-xl border border-c bg-[var(--inset)] px-4 py-2.5 font-ui text-sm leading-relaxed text-ink-deep outline-none transition-ink focus:border-ink-mid"
-              placeholder="有什么想问的？诗词、创作、生活…随便聊，Enter 发送…"
-              rows={1}
-              maxLength={2000}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-            />
-            {busy ? (
-              <button onClick={() => abortRef.current?.abort()} className="flex h-[42px] items-center gap-1.5 rounded-xl px-4 font-ui text-sm font-medium text-white transition-ink" style={{ background: '#A67C7C' }}>
-                <Square className="h-3.5 w-3.5" /> 停止
-              </button>
-            ) : (
-              <button
-                onClick={() => send()}
-                disabled={!input.trim()}
-                className="flex h-[42px] items-center gap-1.5 rounded-xl px-4 font-ui text-sm font-medium text-white transition-ink hover:-translate-y-0.5 disabled:opacity-40"
-                style={{ background: 'var(--btn-grad)' }}
-              >
-                <Send className="h-4 w-4" /> 发送
-              </button>
-            )}
+        <div className="border-t border-light bg-[var(--paper)] p-3 sm:p-4">
+          <div className="mx-auto w-full max-w-4xl">
+            <div className="flex items-end gap-2 rounded-2xl border border-c bg-[var(--inset)] p-2 transition-ink focus-within:border-sage focus-within:ring-2 focus-within:ring-[rgba(107,142,123,0.1)]">
+              <VoiceInputButton
+                onText={(t) => setInput((prev) => (prev ? `${prev}${t}` : t))}
+                onError={show}
+              />
+              <textarea
+                className="max-h-32 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-2.5 font-ui text-sm leading-6 text-ink-deep outline-none placeholder:text-ink-soft"
+                placeholder="输入问题，例如：帮我读懂《山居秋暝》…"
+                aria-label="输入你的问题"
+                rows={1}
+                maxLength={2000}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+              />
+              {busy ? (
+                <button onClick={() => abortRef.current?.abort()} className="flex h-[44px] items-center gap-1.5 rounded-xl px-4 font-ui text-sm font-medium text-white transition-ink" style={{ background: '#A67C7C' }}>
+                  <Square className="h-3.5 w-3.5" /> 停止
+                </button>
+              ) : (
+                <button
+                  onClick={() => send()}
+                  disabled={!input.trim()}
+                  className="flex h-[44px] items-center gap-1.5 rounded-xl px-4 font-ui text-sm font-medium text-white transition-ink hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-40"
+                  style={{ background: 'var(--btn-grad)' }}
+                >
+                  <Send className="h-4 w-4" /> 发送
+                </button>
+              )}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1 px-1 font-ui text-[10px] text-ink-soft">
+              <span>诗词问题会自动检索知识库 · AI 回答仅供学习参考</span>
+              <span className={input.length > 1800 ? 'text-[#A67C7C]' : ''}>{input.length > 1800 ? `${input.length} / 2000 · ` : ''}Enter 发送，Shift + Enter 换行</span>
+            </div>
           </div>
-          <p className="mt-2 font-ui text-[10px] text-ink-soft">AI 生成内容仅供参考，如有诗词相关提问会自动检索知识库</p>
         </div>
       </section>
       <Toast msg={msg} />

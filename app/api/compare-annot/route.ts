@@ -5,7 +5,7 @@ import { checkCitations } from '@/lib/citationCheck';
 import { SSE_HEADERS, sseEvent } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { parseAnnotationSections, withFallback } from '@/lib/sections';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 
 export const dynamic = 'force-dynamic';
@@ -15,8 +15,8 @@ const client = getAiClient();
 
 /** 对比双模型：快速对话 vs 深度推理 */
 const MODELS = [
-  { key: 'A', model: 'glm-4-flash', label: 'GLM-4-Flash · 快速对话', maxTokens: 1200 },
-  { key: 'B', model: 'glm-z1-flash', label: 'GLM-Z1-Flash · 深度推理', maxTokens: 2000 },
+  { key: 'A', model: TEXT_MODEL, label: 'DeepSeek · 快速对话', maxTokens: 1200 },
+  { key: 'B', model: 'deepseek-reasoner', label: 'DeepSeek · 深度推理', maxTokens: 2000 },
 ] as const;
 
 /** 推理模型思维链剔除 */
@@ -94,7 +94,7 @@ ${bioCtx ? `诗人小传：${bioCtx}\n` : ''}${relatedCtx ? `语义相似诗篇�
               { role: 'system', content: '你是古典文学研究专家，严格使用【小节名】标记分节输出，不输出任何额外内容。' },
               { role: 'user', content: prompt },
             ],
-            temperature: 0.6,
+            ...(cfg.key === 'A' ? { temperature: 0.6 } : {}),
             max_tokens: cfg.maxTokens,
             stream: true,
           });

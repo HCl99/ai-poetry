@@ -1,5 +1,5 @@
 /**
- * 视频生成后端抽象：云端智谱 CogVideoX-Flash（默认）与本地开源 CogVideoX-2B-I2V（可选）。
+ * 视频生成后端抽象：云端智谱 CogVideoX-3（默认）与本地开源 CogVideoX-2B-I2V（可选）。
  *
  * 本地服务 scripts/local_video_server.py 刻意实现与智谱同构的
  * POST /videos/generations + GET /async-result/{id} 契约，因此上层路由只换 baseUrl 与鉴权头，
@@ -29,7 +29,7 @@ export function resolveVideoEndpoint(): VideoEndpoint {
     kind: 'cloud',
     baseUrl: (process.env.ZHIPUAI_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/+$/, ''),
     apiKey: process.env.ZHIPUAI_API_KEY,
-    model: process.env.ZHIPUAI_VIDEO_MODEL || 'cogvideox-flash',
+    model: process.env.ZHIPUAI_VIDEO_MODEL || 'cogvideox-3',
   };
 }
 

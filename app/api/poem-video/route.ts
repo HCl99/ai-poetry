@@ -2,7 +2,7 @@ import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput } from '@/lib/content-filter';
-import { createChat } from '@/lib/aiFallback';
+import { createGlmChat } from '@/lib/aiFallback';
 import { getVideoStyle, VIDEO_STYLES, type VideoStyleKey } from '@/lib/poemVideo';
 import {
   resolveVideoEndpoint,
@@ -20,28 +20,33 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 240;
 
-/** 竖屏 3:4（960×1280），与前端 720×1280 画布cover裁切后仍保留主体 */
-const VIDEO_SIZE = '960x1280';
+/** 竖屏 9:16（1080×1920），与前端 720×1280 画布同比例，等比缩小无裁切、细节更清晰 */
+const VIDEO_SIZE = '1080x1920';
+/** 分镜提示词版本：文案/约束有实质调整时递增，让旧缓存画面失效，避免新脚本配旧镜头 */
+const CLIP_PROMPT_VERSION = 'v4';
 const POLL_INTERVAL_MS = 4000;
-const POLL_MAX = 55;
+const POLL_MAX = 150;
 
 /** 把一句诗改写成「可拍的镜头描述」：只写画面与镜头运动，避免模型在画面里加字 */
 async function shotPrompt(line: string, title: string, author: string): Promise<string> {
   const fallback = `${line.replace(/[，。！？；、]/g, '')}，环境细节持续运动，镜头缓慢推近，无文字无印章`;
   try {
-    const resp: any = await createChat({
-      messages: [
-        {
-          role: 'system',
-          content:
-            '你是国风短片分镜师。把一句古诗词或古文改写成一句可拍的镜头描述，只写：主体、动作、环境动态、光线、镜头运动（推近/横移/上升）。中文不超过 70 字；不要解释、不要引号、不要出现“诗句”“分镜”等词；画面中不得出现任何文字、印章、字幕。',
-        },
-        { role: 'user', content: `篇名：${title}；作者：${author}；本句：${line}` },
-      ],
-      temperature: 0.6,
-      max_tokens: 160,
-      thinking: { type: 'disabled' },
-    });
+    const resp: any = await createGlmChat(
+      {
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是国风短片分镜师。把一句古诗词或古文改写成一句可直接拍摄的镜头描述，只写：景别、主体、动作、环境动态、光线、镜头运动（推近/横移/上升）。构图简洁、主体突出、背景留白。中文不超过 70 字；不要解释、不要引号、不要出现“诗句”“分镜”等词；画面中不得出现任何文字、印章、字幕。',
+          },
+          { role: 'user', content: `篇名：${title}；作者：${author}；本句：${line}` },
+        ],
+        temperature: 0.6,
+        max_tokens: 1000,
+      },
+      undefined,
+      { timeout: 25_000, maxRetries: 0 },
+    );
     const raw = (resp.choices?.[0]?.message?.content || '').replace(/[「」『』《》"]/g, '').replace(/\s+/g, ' ').trim();
     return raw ? raw.slice(0, 120) : fallback;
   } catch (e: any) {
@@ -58,12 +63,15 @@ async function createTask(ep: VideoEndpoint, prompt: string, styleKey: VideoStyl
     headers: videoHeaders(ep),
     body: JSON.stringify({
       model: ep.model,
-      prompt: `${style.prompt}，全片保持同一视觉风格。画面中不要出现任何文字、印章、字幕。画面内容：${prompt}`,
+      // 免费档对长提示的末尾不敏感：把「拍什么」放最前，风格与约束后置，
+      // 避免出现「风格对了但内容跑了」的水墨空镜
+      prompt: `${prompt}。画面风格：${style.prompt}；全片保持同一视觉风格，延续镜头不换昼夜、不换场景与人物服饰；画面内不要出现任何文字、印章、字幕。`,
       // 图生视频参数：后续镜头以首镜首帧锁定人物与场景
       image_url: imageUrl || undefined,
       size: VIDEO_SIZE,
       fps: 30,
       with_audio: false,
+      // 默认 speed 模式平衡生成速度与画质（quality 模式生成更慢，仅按需开启）
     }),
   });
   if (!r.ok) {
@@ -109,25 +117,28 @@ async function findCachedClip(key: string): Promise<string | null> {
  * 所以下载到 public/creations 由本站同源提供。失败时退回远程地址（前端会再尝试跨域加载）。
  */
 async function persistVideo(remote: string, key: string): Promise<string | null> {
-  try {
-    const r = await fetch(remote, { signal: AbortSignal.timeout(60_000) });
-    if (!r.ok) return null;
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (!buf.byteLength || buf.byteLength > 40 * 1024 * 1024) return null;
-    const dir = path.join(process.cwd(), 'public', 'creations', 'clips');
-    await mkdir(dir, { recursive: true });
-    const name = `${key}.mp4`;
-    await writeFile(path.join(dir, name), buf);
-    // 走同源媒体接口：public 在 next start 下只认构建期文件，运行后新写入的直链会 404
-    return `/api/media/creations/clips/${name}`;
-  } catch (e: any) {
-    console.error('persist video error', e?.message || e);
-    return null;
+  const dir = path.join(process.cwd(), 'public', 'creations', 'clips');
+  const name = `${key}.mp4`;
+  // 智谱返回的是临时签名地址，网络抖动时易中断：最多重试两次再判定失败
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const r = await fetch(remote, { signal: AbortSignal.timeout(90_000) });
+      if (!r.ok) continue;
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!buf.byteLength || buf.byteLength > 40 * 1024 * 1024) continue;
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, name), buf);
+      // 走同源媒体接口：public 在 next start 下只认构建期文件，运行后新写入的直链会 404
+      return `/api/media/creations/clips/${name}`;
+    } catch (e: any) {
+      console.error(`persist video error (attempt ${attempt})`, e?.message || e);
+    }
   }
+  return null;
 }
 
 /**
- * 单句诗 → AI 分镜短视频（CogVideoX-Flash）。
+ * 单句诗 → AI 分镜短视频（CogVideoX-3）。
  * 前端按句逐一调用，拿到片段后再用 Canvas 合成字幕与配音；
  * 这样单次请求只等一个任务，避免一条路由里串行等 4 个任务超时。
  */
@@ -175,9 +186,16 @@ export async function POST(req: Request) {
   const ep = resolveVideoEndpoint();
   try {
     const shot = shotInput || (await shotPrompt(line, title, author));
-    const fullPrompt = anchor ? `${anchor}。${shot}` : shot;
-    // 风格、后端与是否使用参考帧都参与缓存，避免切换 provider 后复用错误产物
-    const key = clipKeyOf(`${ep.kind}|${styleKey}|${line}|${title}|${author}${imageUrl ? '|ref' : ''}`);
+    // 把原句与镜头描述放在提示词最前面：免费档对靠后的内容遵循度明显更差，
+    // 统一设定（anchor）作为补充条件后置，保证画面主体先对上文字
+    const fullPrompt = [shot, line && `本句诗句：${line}`, anchor && `统一设定：${anchor}`]
+      .filter(Boolean)
+      .join('；');
+    // 模型、风格、后端与是否使用参考帧都参与缓存，避免切换模型后复用旧产物；
+    // PROMPT_VERSION 在提示词结构有实质调整时递增，主动淘汰旧画面，防止新脚本配旧镜头
+    const key = clipKeyOf(
+      `${CLIP_PROMPT_VERSION}|${ep.kind}|${ep.model}|${styleKey}|${line}|${title}|${author}${imageUrl ? '|ref' : ''}`,
+    );
 
     const cachedUrl = await findCachedClip(key);
     if (cachedUrl) {
@@ -197,7 +215,12 @@ export async function POST(req: Request) {
     const taskId = await createTask(ep, fullPrompt, styleKey, imageUrl);
     const { url, cover } = await waitTask(ep, taskId);
     const local = await persistVideo(url, key);
-    const finalUrl = local || url;
+    // 片段必须落到本地同源目录：跨域临时地址既会污染 Canvas 导致录屏失败，
+    // 也会因 CDN 限速/鉴权过期让前端一直等到加载超时，所以这里直接报错让用户重试
+    if (!local) {
+      return Response.json({ error: '分镜片段下载失败，请重试' }, { status: 502 });
+    }
+    const finalUrl = local;
 
     try {
       await prisma.aiCreation.create({

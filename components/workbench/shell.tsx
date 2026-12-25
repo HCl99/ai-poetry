@@ -10,9 +10,8 @@ import { DirectionModal } from './direction-modal';
 
 type NavItem = { key: string; label: string; href: string; icon: string };
 
-/** 置顶入口：门户与工作台 */
+/** 置顶入口：功能工作台 */
 const NAV_TOP: NavItem[] = [
-  { key: 'portal', label: '系统首页', href: '/home', icon: 'portal' },
   { key: 'dashboard', label: '工作台', href: '/workbench', icon: 'home' },
 ];
 
@@ -37,7 +36,6 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { key: 'transfer', label: '风格迁移', href: '/workbench/transfer', icon: 'edit' },
       { key: 'assistant', label: 'AI 助手', href: '/workbench/assistant', icon: 'bot' },
       { key: 'poet-chat', label: '诗人对话', href: '/workbench/poet-chat', icon: 'chat' },
-      { key: 'vision', label: '以图搜诗', href: '/workbench/vision', icon: 'eye' },
       { key: 'vision-poem', label: '以图赋诗', href: '/workbench/vision-poem', icon: 'edit' },
       { key: 'poem-video', label: '诗词动画', href: '/workbench/poem-video', icon: 'film' },
       { key: 'kids', label: '亲子启蒙', href: '/workbench/kids', icon: 'heart' },
@@ -141,13 +139,11 @@ function NavIcon({ name }: { name: string }) {
   const common = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
   switch (name) {
     case 'home': return <svg {...common}><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V21h14V9.5" /></svg>;
-    case 'portal': return <svg {...common}><rect x="3" y="3" width="7.5" height="7.5" rx="1.5" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5" /></svg>;
     case 'book': return <svg {...common}><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>;
     case 'grad': return <svg {...common}><path d="M22 9 12 4 2 9l10 5 10-5z" /><path d="M6 11.5V16c0 1.66 2.69 3 6 3s6-1.34 6-3v-4.5" /><path d="M22 9v5" /></svg>;
     case 'sparkles': return <svg {...common}><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" /></svg>;
     case 'edit': return <svg {...common}><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></svg>;
     case 'image': return <svg {...common}><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-4-4-8 8" /></svg>;
-    case 'eye': return <svg {...common}><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>;
     case 'network': return <svg {...common}><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="8" r="2.5" /><circle cx="12" cy="18" r="2.5" /><path d="m8 7.5 7.5.3M7 8.5l4 7M16.5 10.5l-3.5 5.5" /></svg>;
     case 'chart': return <svg {...common}><path d="M3 3v18h18" /><rect x="7" y="12" width="3" height="6" rx="0.5" /><rect x="12" y="8" width="3" height="10" rx="0.5" /><rect x="17" y="5" width="3" height="13" rx="0.5" /></svg>;
     case 'users': return <svg {...common}><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></svg>;

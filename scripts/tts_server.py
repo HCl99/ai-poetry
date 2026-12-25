@@ -10,9 +10,16 @@
 import asyncio
 import io
 import re
+import time
 import wave
 
-import av
+try:
+    import av
+    HAS_AV = True
+except ImportError:  # av（PyAV）在部分 Python 版本无预编译包，缺失时退化为直接输出 MP3
+    av = None
+    HAS_AV = False
+
 import edge_tts
 import numpy as np
 from flask import Flask, jsonify, request, Response
@@ -49,6 +56,8 @@ def _trim_to_wav(mp3: bytes, threshold: float = 0.01, keep_ms: int = 40) -> tupl
     edge-tts 每段音频末尾固定带 ~0.6s 静音，句句独立合成就显得拖沓。
     这里解码后裁掉首尾静音，再封装成 PCM WAV 返回，句间停顿完全由前端按句读控制。
     """
+    if not HAS_AV:
+        return mp3, 'audio/mpeg'
     with av.open(io.BytesIO(mp3)) as container:
         stream = container.streams.audio[0]
         rate = stream.rate
@@ -101,14 +110,20 @@ def tts():
     pitch = _safe(body.get('pitch'), HZ_RE, '+0Hz')
     volume = _safe(body.get('volume'), PCT_RE, '+0%')
 
-    try:
-        raw = asyncio.run(_synth(text, voice, rate, pitch, volume))
-        data, mime = _trim_to_wav(raw) if raw else (b'', 'audio/mpeg')
-    except Exception as e:  # noqa: BLE001
-        return jsonify({'error': f'语音合成失败：{type(e).__name__}'}), 502
-    if not data:
-        return jsonify({'error': '语音合成结果为空'}), 502
-    return Response(data, mimetype=mime, headers={'Cache-Control': 'no-store'})
+    # edge-tts 走微软在线接口，偶发断连或长时间无响应；单次限制 15 秒并重试一次，
+    # 否则整段配音会因为一句话失败而全部作废
+    last_error = '未知错误'
+    for _ in range(2):
+        try:
+            raw = asyncio.run(asyncio.wait_for(_synth(text, voice, rate, pitch, volume), timeout=15))
+            data, mime = _trim_to_wav(raw) if raw else (b'', 'audio/mpeg')
+            if data:
+                return Response(data, mimetype=mime, headers={'Cache-Control': 'no-store'})
+            last_error = '合成结果为空'
+        except Exception as e:  # noqa: BLE001
+            last_error = type(e).__name__
+        time.sleep(0.4)
+    return jsonify({'error': f'语音合成失败：{last_error}'}), 502
 
 
 if __name__ == '__main__':

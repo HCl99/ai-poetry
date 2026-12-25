@@ -7,7 +7,6 @@ import fixWebmDuration from 'fix-webm-duration';
 import { PoemPicker, type PoemItem } from './poem-picker';
 import {
   buildTimeline,
-  fitTimelineToAudio,
   getVideoStyle,
   lineOpacity,
   splitPoemLines,
@@ -25,6 +24,8 @@ const FONT_BRUSH = '"Ma Shan Zheng", "KaiTi", "STKaiti", serif';
 const FONT_UI = 'system-ui, "Microsoft YaHei", "PingFang SC", sans-serif';
 /** 画面最多容纳 8 列诗句，超出部分提示用户换短篇 */
 const MAX_LINES = 8;
+/** 每个镜头最短停留（秒）：五言句念完只要 1.2 秒，不补静音的话镜头会一闪而过 */
+const MIN_SHOT_S = 2.6;
 
 interface Meta {
   title: string;
@@ -35,6 +36,49 @@ interface Meta {
 interface Clip {
   el: HTMLVideoElement;
   dur: number;
+}
+
+/**
+ * 把 AI 片段画进画布：先裁掉模型右下角水印，再用富余像素做推近/平移运镜。
+ * 裁切从左上原点取 92%，宽高同比例缩减，9:16 不变，只是把角标移出画面。
+ */
+function drawClipFrame(ctx: CanvasRenderingContext2D, clip: Clip, idx: number, p: number, alpha: number) {
+  const rawW = clip.el.videoWidth || 960;
+  const rawH = clip.el.videoHeight || 1280;
+  const crop = 0.92;
+  const vw = rawW * crop;
+  const vh = rawH * crop;
+  const coverScale = Math.max(W / vw, H / vh);
+  const headroom = Math.max(1, 1 / coverScale); // 富余倍率（1080→720 约 1.5 倍）
+  const maxZoom = headroom > 1.06 ? Math.min(headroom * 0.8, 1.08) : 1.02;
+  // 相邻片段交替推近/拉远，避免切换瞬间缩放从最大值跳回最小值
+  const forward = idx % 2 === 0;
+  const zoom = forward ? 1.0 + (maxZoom - 1.0) * p : maxZoom - (maxZoom - 1.0) * p;
+  const scale = coverScale * zoom;
+  const dw = vw * scale;
+  const dh = vh * scale;
+  const panSign = forward ? 0.5 : -0.5;
+  const panX = (dw - W) * (p - 0.5) * panSign;
+  const panY = (dh - H) * (p - 0.5) * panSign;
+  const dx = (W - dw) / 2 - panX;
+  const dy = (H - dh) / 2 - panY;
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(clip.el, 0, 0, vw, vh, dx, dy, dw, dh);
+  ctx.globalAlpha = 1;
+}
+
+/**
+ * 用逐句配音的真实区间重排时间轴：第 i 句字幕的起止 = 第 i 句人声的起止，
+ * 这样无论每句念多长时间，字幕都跟着人声走，不会出现「话已念完字还在停」。
+ */
+function syncTimeline(tl: VideoTimeline, spans: { start: number; end: number }[]): VideoTimeline {
+  if (!spans.length || spans.length !== tl.lines.length) return tl;
+  const lines = tl.lines.map((l, i) => ({
+    text: l.text,
+    start: Math.round(tl.introMs + spans[i].start * 1000),
+    end: Math.round(tl.introMs + spans[i].end * 1000),
+  }));
+  return { ...tl, lines, totalMs: lines[lines.length - 1].end + tl.tailMs };
 }
 
 /** 全诗理解 + 分镜脚本：所有镜头共用同一人物与环境，避免逐句各拍各的 */
@@ -88,7 +132,7 @@ export function PoemVideoView() {
   const [hasClips, setHasClips] = useState(false);
   const [storyboard, setStoryboard] = useState<Storyboard | null>(null);
   const [showSubtitle, setShowSubtitle] = useState(true);
-  const [useReference, setUseReference] = useState(true);
+  const [useReference, setUseReference] = useState(false);
   const { msg, show } = useToast();
 
   const currentScene = TAOHUAYUAN_JOURNEY.scenes[sceneIndex] || TAOHUAYUAN_JOURNEY.scenes[0];
@@ -270,16 +314,15 @@ export function PoemVideoView() {
   }
 
   /** 把片段换成可绘制元素：必须同源（服务端已落盘），跨域会污染 Canvas 导致录屏失败 */
-  function loadClip(url: string): Promise<Clip> {
+  function loadClipOnce(url: string): Promise<Clip> {
     return new Promise((resolve, reject) => {
       const el = document.createElement('video');
-      if (/^https?:/i.test(url)) el.crossOrigin = 'anonymous';
-      el.src = url;
       el.muted = true;
       el.loop = true;
       el.playsInline = true;
       el.preload = 'auto';
-      const timer = setTimeout(() => reject(new Error('分镜片段加载超时，请重试')), 40_000);
+      if (/^https?:/i.test(url)) el.crossOrigin = 'anonymous';
+      const timer = setTimeout(() => reject(new Error('分镜片段加载超时，请重试')), 60_000);
       el.onloadeddata = () => {
         clearTimeout(timer);
         resolve({ el, dur: el.duration || 5 });
@@ -288,8 +331,22 @@ export function PoemVideoView() {
         clearTimeout(timer);
         reject(new Error('分镜片段加载失败，请重试'));
       };
+      el.src = url;
       el.load();
     });
+  }
+
+  /**
+   * 片段加载带一次重试：网络抖动、或浏览器缓存了一条被中断的分片响应时，
+   * 换一个带时间戳的地址重新拉取即可恢复，避免整段动画因单句失败而中断。
+   */
+  async function loadClip(url: string): Promise<Clip> {
+    const bust = (u: string) => (u.includes('?') ? `${u}&v=${Date.now()}` : `${u}?v=${Date.now()}`);
+    try {
+      return await loadClipOnce(bust(url));
+    } catch {
+      return await loadClipOnce(bust(url));
+    }
   }
 
   /** 首镜首帧作为后续镜头的图生视频参考；限制到 960px，兼顾清晰度与 5MB 接口限制 */
@@ -335,25 +392,6 @@ export function PoemVideoView() {
     const p = seg ? Math.min(1, Math.max(0, (t - seg.start) / Math.max(1, seg.end - seg.start))) : 1;
     const clip = clips[idx];
 
-    if (clip && clip.el.readyState >= 2) {
-      const vw = clip.el.videoWidth || 960;
-      const vh = clip.el.videoHeight || 1280;
-      // 第二层运动：在片段自身运动之上再缓慢推近+横移，避免长镜头看着像静帧
-      const zoom = 1.05 + 0.07 * p;
-      const scale = Math.max(W / vw, H / vh) * zoom;
-      const dw = vw * scale;
-      const dh = vh * scale;
-      const dx = (W - dw) / 2 + (p - 0.5) * 28;
-      const dy = (H - dh) / 2 - (p - 0.5) * 18;
-      ctx.drawImage(clip.el, dx, dy, dw, dh);
-    } else {
-      const g0 = ctx.createLinearGradient(0, 0, 0, H);
-      g0.addColorStop(0, '#3A3833');
-      g0.addColorStop(1, '#171512');
-      ctx.fillStyle = g0;
-      ctx.fillRect(0, 0, W, H);
-    }
-
     // 镜头切换：只让当前片段播放，其余暂停
     if (idx !== activeClipRef.current) {
       clips.forEach((c, i) => {
@@ -371,32 +409,62 @@ export function PoemVideoView() {
       }
     }
 
-    // 镜头间转场：前 380ms 从纸色淡入、后 380ms 淡出到纸色，形成水墨叠化
-    const sinceStart = seg ? t - seg.start : 9999;
-    const toEnd = seg ? seg.end - t : 9999;
-    let veil = 0;
-    if (sinceStart < 380) veil = 1 - Math.max(0, sinceStart) / 380;
-    if (toEnd < 380) veil = Math.max(veil, 1 - Math.max(0, toEnd) / 380);
-    if (veil > 0) {
-      ctx.globalAlpha = Math.min(0.94, veil);
-      ctx.fillStyle = '#EDE7DA';
-      ctx.fillRect(0, 0, W, H);
-      ctx.globalAlpha = 1;
+    // 把片段播放速率对齐到本句时长：AI 片段固定约 5 秒，而朗读句长在 4~9 秒之间波动。
+    // 若不调速，片段播完会从头循环（loop），在句中途出现「画面突然跳回第一帧」的断裂感。
+    if (clip && seg) {
+      const segMs = Math.max(1, seg.end - seg.start);
+      const clipMs = Math.max(1, clip.dur * 1000);
+      // 片段时长与镜头时长对齐，但不要把画面加速到失真：上限收到 1.25 倍，
+      // 镜头比片段长时宁可只播前一段，也不让画面像快进
+      const rate = Math.min(1.25, Math.max(0.6, clipMs / segMs));
+      if (Math.abs(clip.el.playbackRate - rate) > 0.02) {
+        try {
+          clip.el.playbackRate = rate;
+        } catch {
+          /* 部分浏览器在未 load 完成时拒绝设置，忽略即可 */
+        }
+      }
     }
 
-    // 上下宣纸带：保证题名与字幕可读，同时保留画面
-    const top = ctx.createLinearGradient(0, 0, 0, 300);
-    top.addColorStop(0, 'rgba(246,242,233,0.9)');
+    // 画面绘制：句与句之间做真正的交叉叠化（上一镜定格帧 → 当前镜），
+    // 不再用整屏纸色闪烁，既连贯又不会出现「白屏一闪」。
+    // 转场时长跟着镜头长度走：逐句配音后单镜可能只有 1 秒多，固定 520ms 会吃掉三分之一画面
+    const fadeMs = Math.min(520, Math.max(200, (seg ? seg.end - seg.start : 0) * 0.25));
+    const rawFade = seg && t > tl.introMs ? (t - seg.start) / fadeMs : 1;
+    const k = Math.min(1, Math.max(0, rawFade));
+    const eased = k * k * (3 - 2 * k); // smoothstep，避免线性叠化的顿挫感
+
+    if (clip && clip.el.readyState >= 2) {
+      const prev = idx > 0 ? clips[idx - 1] : null;
+      if (k < 1 && prev && prev.el.readyState >= 2) {
+        // 上一镜已暂停在末帧，先整幅画出，再把当前镜按缓动透明度叠上去
+        drawClipFrame(ctx, prev, idx - 1, 1, 1);
+        drawClipFrame(ctx, clip, idx, p, eased);
+      } else {
+        drawClipFrame(ctx, clip, idx, p, 1);
+      }
+    } else {
+      const g0 = ctx.createLinearGradient(0, 0, 0, H);
+      g0.addColorStop(0, '#3A3833');
+      g0.addColorStop(1, '#171512');
+      ctx.fillStyle = g0;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // 顶部题名区轻渐变：只保证题名/作者可读，尽量少遮画面
+    const top = ctx.createLinearGradient(0, 0, 0, 200);
+    top.addColorStop(0, 'rgba(246,242,233,0.78)');
     top.addColorStop(1, 'rgba(246,242,233,0)');
     ctx.fillStyle = top;
-    ctx.fillRect(0, 0, W, 300);
+    ctx.fillRect(0, 0, W, 200);
 
-    const bottom = ctx.createLinearGradient(0, H - 420, 0, H);
+    // 底部轻渐变：远短于旧版，留出水印与字幕的可读衬底
+    const bottom = ctx.createLinearGradient(0, H - 170, 0, H);
     bottom.addColorStop(0, 'rgba(246,242,233,0)');
-    bottom.addColorStop(0.45, 'rgba(246,242,233,0.72)');
-    bottom.addColorStop(1, 'rgba(246,242,233,0.94)');
+    bottom.addColorStop(0.5, 'rgba(246,242,233,0.55)');
+    bottom.addColorStop(1, 'rgba(246,242,233,0.82)');
     ctx.fillStyle = bottom;
-    ctx.fillRect(0, H - 420, W, 420);
+    ctx.fillRect(0, H - 170, W, 170);
 
     // 题名
     ctx.textAlign = 'center';
@@ -419,18 +487,39 @@ export function PoemVideoView() {
     ctx.textAlign = 'center';
 
     // 当前句字幕：短诗单行，古文长句自动折行；均按原时间轴逐字淡入
-    if (showSub && seg) {
+    // 片头还没有朗读时不画底条，否则会留下一条没有文字的空白宣纸
+    if (showSub && seg && t >= seg.start) {
       const chars = [...seg.text];
       const rowSize = chars.length > 12 ? 12 : chars.length;
       const rows: string[][] = [];
       for (let i = 0; i < chars.length; i += rowSize) rows.push(chars.slice(i, i + rowSize));
-      const fs = rows.length > 1 ? 34 : 46;
-      const rowGap = 50;
+      const fs = rows.length > 1 ? 34 : 44;
+      const lineH = fs + 16;
+      const padY = 16;
+      const maxLen = Math.max(...rows.map((r) => r.length));
+      const barW = Math.min(W - 80, maxLen * fs + 72);
+      const barH = rows.length * lineH + padY * 2;
+      const barX = (W - barW) / 2;
+      const barY = H - 120 - barH;
+      // 半透明宣纸底条：只罩住字幕区域，替代大面积渐变蒙层，让 AI 画面更多露出
+      ctx.globalAlpha = 0.66;
+      ctx.fillStyle = '#F3EEE3';
+      const rad = 18;
+      ctx.beginPath();
+      ctx.moveTo(barX + rad, barY);
+      ctx.arcTo(barX + barW, barY, barX + barW, barY + barH, rad);
+      ctx.arcTo(barX + barW, barY + barH, barX, barY + barH, rad);
+      ctx.arcTo(barX, barY + barH, barX, barY, rad);
+      ctx.arcTo(barX, barY, barX + barW, barY, rad);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
       ctx.font = `500 ${fs}px ${FONT_BRUSH}`;
       rows.forEach((row, rowIndex) => {
-        const step = Math.min(rows.length > 1 ? 48 : 64, (W - 100) / Math.max(1, row.length));
+        const step = Math.min(fs + 10, (barW - 56) / Math.max(1, row.length));
         const startX = W / 2 - ((row.length - 1) * step) / 2;
-        const y = H - 210 - (rows.length - 1 - rowIndex) * rowGap;
+        const y = barY + padY + fs - 4 + rowIndex * lineH;
         row.forEach((ch, j) => {
           const charIndex = rowIndex * rowSize + j;
           const a = Math.min(1, Math.max(0, (t - seg.start - charIndex * 40) / 360));
@@ -575,6 +664,30 @@ export function PoemVideoView() {
     });
   }
 
+  /** 单句配音：edge-tts 偶发网络失败，重试一次再判定该句不可用 */
+  async function ttsLine(
+    text: string,
+    ctx: AudioContext,
+    preset: (typeof VOICE_PRESETS)[keyof typeof VOICE_PRESETS],
+  ): Promise<AudioBuffer> {
+    let lastErr: unknown = new Error('tts unavailable');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const r = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, voice: preset.voice, rate: preset.rate, pitch: preset.pitch, volume: preset.volume }),
+        });
+        if (!r.ok) throw new Error(`tts ${r.status}`);
+        return await ctx.decodeAudioData((await r.arrayBuffer()).slice(0));
+      } catch (e) {
+        lastErr = e;
+        await new Promise((res) => setTimeout(res, 500));
+      }
+    }
+    throw lastErr;
+  }
+
   async function generate() {
     if (busy || !lines.length) return;
     busyRef.current = true;
@@ -636,7 +749,7 @@ export function PoemVideoView() {
           let referenceImage = '';
           let referenceUsed = 0;
           for (let i = 0; i < useLines.length; i++) {
-            setAiStage(`第 ${i + 1}/${useLines.length} 句 · AI 正在拍摄分镜（约 1 分钟）`);
+            setAiStage(`第 ${i + 1}/${useLines.length} 句 · AI 正在拍摄分镜（约 1–2 分钟）`);
             setProgress((i / useLines.length) * 50);
             const imageUrl = useReference && i > 0 && referenceImage ? referenceImage : '';
             const r = await fetch('/api/poem-video', {
@@ -685,25 +798,58 @@ export function PoemVideoView() {
         tl = buildTimeline(lines);
       }
 
-      // 1) 先配音：拿到音频真实时长后再排时间轴，让画面与朗读对齐
+      // 1) 先配音：逐句朗读并量出真实时长，再按这份时长排字幕
+      // 之前整首一次合成，四句在 7 秒内念完，而字幕每镜占 5 秒，必然越走越偏
       const preset = VOICE_PRESETS[voiceKey] || VOICE_PRESETS.narrator;
       let audio: AudioBuffer | null = null;
       let audioCtx: AudioContext | null = null;
-      const ttsText = useLines.join('');
       try {
-        const r = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: ttsText, voice: preset.voice, rate: preset.rate, pitch: preset.pitch, volume: preset.volume }),
-        });
-        if (!r.ok) throw new Error('tts unavailable');
-        const buf = await r.arrayBuffer();
         const Ctor = window.AudioContext || (window as any).webkitAudioContext;
         audioCtx = new Ctor();
         // 浏览器可能把自动播放策略下的上下文置为 suspended，录进去会没声音
         if (audioCtx.state === 'suspended') await audioCtx.resume();
-        audio = await audioCtx.decodeAudioData(buf.slice(0));
-        tl = fitTimelineToAudio(tl, audio.duration * 1000);
+        const ctx = audioCtx;
+        const sr = ctx.sampleRate;
+        // 句间留 240ms 换气，避免四句连读成一串
+        const gap = 0.24;
+        let parts: AudioBuffer[] = [];
+        try {
+          for (const text of useLines) parts.push(await ttsLine(text, ctx, preset));
+        } catch {
+          // 某句重试后仍失败：退回整首一次合成，按字数比例切分，宁可略粗也不能整片无声
+          parts = [];
+        }
+
+        let spans: { start: number; end: number }[] = [];
+        if (parts.length === useLines.length) {
+          // 每镜至少停留 MIN_SHOT_S：人声仍落在该段开头，后面的空白用静音补齐，
+          // 既保证字幕与朗读严格对齐，又不会让镜头一闪而过
+          const segDur = parts.map((p) => Math.max(p.duration, MIN_SHOT_S));
+          const total = segDur.reduce((a, d) => a + d + gap, 0) - gap;
+          const whole = ctx.createBuffer(1, Math.max(1, Math.ceil(total * sr)), sr);
+          const dst = whole.getChannelData(0);
+          let at = 0;
+          parts.forEach((p, i) => {
+            dst.set(p.getChannelData(0), Math.round(at * sr));
+            spans.push({ start: at, end: at + segDur[i] });
+            at += segDur[i] + gap;
+          });
+          audio = whole;
+        } else {
+          const wholeBuf = await ttsLine(useLines.join('，'), ctx, preset);
+          const counts = useLines.map((t) => Math.max(1, [...t].length));
+          const sum = counts.reduce((a, n) => a + n, 0);
+          let at = 0;
+          spans = counts.map((n) => {
+            const d = (wholeBuf.duration * n) / sum;
+            const seg = { start: at, end: at + d };
+            at += d;
+            return seg;
+          });
+          audio = wholeBuf;
+        }
+        // 时间轴直接采用每句的真实朗读区间，字幕切换点与人声起点严格重合
+        tl = syncTimeline(tl, spans);
       } catch {
         setNotice((prev) => prev || '本地配音服务未启动，本次生成无声动画（不影响画面与下载）');
       }
@@ -734,7 +880,7 @@ export function PoemVideoView() {
       exportExtRef.current = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
 
       const chunks: Blob[] = [];
-      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_000_000 });
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
       const stopped = new Promise<Blob>((resolve) => {
         rec.onstop = () => resolve(new Blob(chunks, { type: mime }));
       });
@@ -751,7 +897,8 @@ export function PoemVideoView() {
       draw(0);
       rec.start(200);
       if (audioSource && audioCtx) {
-        const delay = Math.max(0, (tl.introMs - 500) / 1000);
+        // 人声起点与第一句字幕完全对齐（只提前 150ms，避免咬字被片头盖住）
+        const delay = Math.max(0, (tl.introMs - 150) / 1000);
         audioSource.start(audioCtx.currentTime + delay);
       }
       await runAnimation(tl, draw);
@@ -980,8 +1127,8 @@ export function PoemVideoView() {
             <p className="mt-2 font-ui text-[11px] leading-relaxed text-ink-soft">
               {source === 'ai'
                 ? mode === 'journey'
-                  ? `当前为「${VIDEO_STYLES[styleKey].label}」：先理解本幕，再统一人物、环境与镜头运动；默认只拍前 2 镜，每镜约 40–70 秒。`
-                  : 'CogVideoX-Flash 先读懂全诗，再按「同一人物 + 同一环境」逐句拍分镜，每句约 40–70 秒，最多取 4 句。'
+                  ? `当前为「${VIDEO_STYLES[styleKey].label}」：先理解本幕，再统一人物、环境与镜头运动；默认只拍前 2 镜，每镜约 1–2 分钟。`
+                  : 'CogVideoX 先读懂全诗，再按「同一人物 + 同一环境」逐句拍分镜，每句约 40–70 秒，最多取 4 句。'
                 : '本地 Canvas 逐字落墨，不调用视频模型，几秒即可出片。'}
             </p>
             {source === 'ai' && (
@@ -1216,7 +1363,8 @@ export function PoemVideoView() {
 
           {videoUrl && (
             <div className="anim-fade-up mt-4">
-              <video src={videoUrl} controls className="mx-auto w-full max-w-[320px] rounded-xl border border-light" />
+              {/* #t=0.05 让播放器直接定位到首个真实画面帧，避免打开时先黑一下 */}
+              <video src={`${videoUrl}#t=0.05`} controls preload="auto" className="mx-auto w-full max-w-[320px] rounded-xl border border-light" />
               <div className="mt-3 flex flex-wrap justify-center gap-2">
                 <button
                   onClick={download}

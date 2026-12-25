@@ -1,6 +1,6 @@
 import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 import { sseEvent, SSE_HEADERS } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput, createOutputGuard, SAFE_REPLY } from '@/lib/content-filter';
@@ -41,8 +41,7 @@ export async function POST(req: Request) {
   if (!screen.ok) return Response.json({ error: screen.reason }, { status: 400 });
 
   const s = STYLES[style];
-  // glm-4.5-flash 同属免费档，但中文创作质量明显好于 4-flash（不再整句搬苏轼成句）
-  const model = 'glm-4.5-flash';
+  const model = TEXT_MODEL;
   const t0 = Date.now();
 
   const stream = new ReadableStream({
@@ -62,7 +61,7 @@ export async function POST(req: Request) {
         const prompt = buildTransferPrompt(text, s, exemplars as Exemplar[]);
         send('meta', { style: s.name, form: s.form, genre: s.genre, model, exemplars: exemplars.map((e) => ({ title: e.title, score: e.score })) });
 
-        // 生成 + 体裁校验：模型（glm-4-flash）句数/句式不稳定，若与体裁要求不符则重写，
+        // 生成 + 体裁校验：若句数或句式不符合所选体裁，则带原因重写，
         // 确保「风格 ↔ 体裁」对得上号（七绝 4 句 / 五绝 4 句 / 七律 8 句 / 定风波 11 句 / 浣溪沙 6 句）。
         const SYS = '你是精通古典诗词格律的AI诗人。必须严格按指定体裁的句数、每句字数与押韵规则创作，只输出诗词正文，不输出任何解释。';
         const targetShape = s.shape.join(',');
@@ -92,8 +91,6 @@ export async function POST(req: Request) {
             temperature: (s.genre === '词' ? [0.5, 0.7, 0.4, 0.8] : [0.75, 0.6, 0.9, 0.7])[attempt - 1] ?? 0.7,
             max_tokens: 300,
             stream: streamThis,
-            // glm-4.5-flash 默认开启深度思考，单轮约 50s，叠加 4 轮重写会超时；关掉思考换速度
-            thinking: { type: 'disabled' },
           } as any);
           let full = '';
           if (streamThis) {

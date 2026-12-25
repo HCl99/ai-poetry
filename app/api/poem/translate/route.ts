@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { embedText } from '@/lib/embedding';
 import { hybridCoarse, vectorCorpusSize } from '@/lib/vectorStore';
 import { checkAiRateLimit } from '@/lib/rateLimit';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -72,7 +72,7 @@ ${bioCtx ? `\n【诗人小传】${bioCtx}\n` : ''}${relatedCtx ? `\n【同类诗
 
   try {
     const resp = await client.chat.completions.create({
-      model: 'glm-4-flash',
+      model: TEXT_MODEL,
       messages: [
         { role: 'system', content: '你是古典文学研究专家。只输出 JSON，格式 {"fanyi": "...", "shangxi": "..."}，不要输出其他内容。译文准确通顺，赏析紧扣原诗文本，不编造史实。' },
         { role: 'user', content: prompt },
@@ -90,11 +90,11 @@ ${bioCtx ? `\n【诗人小传】${bioCtx}\n` : ''}${relatedCtx ? `\n【同类诗
 
     await prisma.annotation.upsert({
       where: { poemId: poem.id },
-      create: { poemId: poem.id, fanyi: fanyi || null, shangxi: shangxi || null, source: 'AI生成(GLM-4-Flash)', model: 'glm-4-flash' },
-      update: { fanyi: fanyi || undefined, shangxi: shangxi || undefined, source: 'AI生成(GLM-4-Flash)', model: 'glm-4-flash' },
+      create: { poemId: poem.id, fanyi: fanyi || null, shangxi: shangxi || null, source: 'AI生成(DeepSeek)', model: TEXT_MODEL },
+      update: { fanyi: fanyi || undefined, shangxi: shangxi || undefined, source: 'AI生成(DeepSeek)', model: TEXT_MODEL },
     });
 
-    return Response.json({ cached: false, fanyi, shangxi, source: 'AI生成(GLM-4-Flash)' });
+    return Response.json({ cached: false, fanyi, shangxi, source: 'AI生成(DeepSeek)' });
   } catch (e) {
     console.error('translate generate error:', (e as Error)?.message);
     return Response.json({ error: '生成失败，请稍后重试' }, { status: 500 });

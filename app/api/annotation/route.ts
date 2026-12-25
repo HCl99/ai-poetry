@@ -9,7 +9,7 @@ import { SSE_HEADERS, sseEvent } from '@/lib/sse';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { ANNOTATION_SECTIONS, parseAnnotationSections, withFallback } from '@/lib/sections';
 import { screenInput, createOutputGuard, SAFE_REPLY } from '@/lib/content-filter';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 import { ensureAnnotationUserIdColumn } from '@/lib/annotationLog';
 
 export const dynamic = 'force-dynamic';
@@ -61,7 +61,7 @@ export async function POST(req: Request) {
     (poem.paragraphs as string[] | null)?.join('\n') ||
     '';
 
-  const model = 'glm-4-flash';
+  const model = TEXT_MODEL;
   const t0 = Date.now();
 
   /* ================= 多轮追问模式：针对问题独立检索，引用硬约束与主注解一致 ================= */

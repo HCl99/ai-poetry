@@ -2,7 +2,7 @@ import { auth } from '@/auth';
 import { prisma } from '@/lib/prisma';
 import { checkAiRateLimit } from '@/lib/rateLimit';
 import { screenInput } from '@/lib/content-filter';
-import { getAiClient } from '@/lib/aiClient';
+import { getTextAiClient as getAiClient, TEXT_MODEL } from '@/lib/aiClient';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -79,7 +79,7 @@ export async function POST(req: Request) {
     /* ---- 库中未命中 → GLM 判定是否为真实古典诗句 ---- */
     try {
       const jr = await client.chat.completions.create({
-        model: 'glm-4-flash',
+        model: TEXT_MODEL,
         messages: [
           { role: 'system', content: '你是诗词审校专家，只输出 JSON，不输出任何其他文字。' },
           {

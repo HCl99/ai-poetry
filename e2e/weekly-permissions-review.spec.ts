@@ -6,7 +6,7 @@ async function login(page: Page, email: string, password: string) {
   await page.getByPlaceholder('请输入邮箱或用户名').fill(email);
   await page.getByPlaceholder('请输入密码').fill(password);
   await page.getByRole('button', { name: /登\s*录/ }).click();
-  // 管理员登录后可能直接落在 /admin，普通用户落在 /home 或 /workbench
+  // 管理员登录后落在 /admin，普通用户直接进入 /workbench
   await expect(page).not.toHaveURL(/\/login/, { timeout: 30_000 });
 }
 

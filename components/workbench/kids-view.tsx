@@ -52,6 +52,8 @@ const SAMPLES = [
   { src: '/ink-mountain.jpg', label: '远山云雾' },
   { src: '/ink-rain.jpg', label: '江南烟雨' },
   { src: '/ink-desert.jpg', label: '大漠落日' },
+  { src: '/kids-jiangnan.png', label: '童趣水乡' },
+  { src: '/kids-shanhe.png', label: '童趣山水' },
 ];
 
 function Badge({ ok, label }: { ok: boolean; label: string }) {
@@ -189,6 +191,11 @@ export function KidsView() {
     if (busy || !image) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    let timedOut = false;
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 90_000);
     setBusy(true);
     setError('');
     setResult(null);
@@ -204,9 +211,13 @@ export function KidsView() {
       if (!r.ok) throw new Error(d.error || '创作失败，请稍后重试');
       setResult(d as Result);
     } catch (e: any) {
-      if (e?.name === 'AbortError') return;
+      if (e?.name === 'AbortError') {
+        if (timedOut) setError('本次生成超过 90 秒，已停止等待。请重新生成，或减少一次生成的版本数');
+        return;
+      }
       setError(e?.message || '创作失败，请稍后重试');
     } finally {
+      window.clearTimeout(timeout);
       setBusy(false);
     }
   }

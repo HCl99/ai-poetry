@@ -357,7 +357,7 @@ SMTP 配置：QQ 邮箱 → 设置 → 账号 → 开启 SMTP 服务 → 生成*
 
 ### 9.2 持续集成
 
-`.github/workflows/ci.yml` 在每次 push / PR 时依次执行：MySQL 8 service 起库 → `npm ci` → `prisma validate && generate` → `prisma db push` → 导入 `e2e/seed.sql` → `tsc --noEmit` → `npm run lint` → `npm test` → `npm run build` → Playwright 关键回归（周报指标 / RBAC / 帖子审核闭环），任一步失败即红灯。构建与 E2E 使用 dummy 环境变量，不依赖真实模型密钥或 Python 微服务。
+`docs/ci-workflow.example.yml`（复制到 `.github/workflows/ci.yml` 即可启用）在每次 push / PR 时依次执行：MySQL 8 service 起库 → `npm ci` → `prisma validate && generate` → `prisma db push` → 导入 `e2e/seed.sql` → `tsc --noEmit` → `npm run lint` → `npm test` → `npm run build` → Playwright 关键回归（周报指标 / RBAC / 帖子审核闭环），任一步失败即红灯。构建与 E2E 使用 dummy 环境变量，不依赖真实模型密钥或 Python 微服务。
 
 ### 9.3 构建体积
 

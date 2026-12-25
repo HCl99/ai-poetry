@@ -227,13 +227,18 @@ nohup python scripts/embed_server.py > embed.log 2>&1 &
 | --- | --- |
 | `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE` | MySQL 连接（供 Python 导入脚本读取） |
 | `DATABASE_URL` | Prisma 连接串，密码中 `@` 需编码为 `%40` |
-| `ZHIPUAI_API_KEY` | 智谱 AI API Key（**切勿提交真实密钥**） |
+| `ZHIPUAI_API_KEY` | 智谱 AI API Key（**切勿提交真实密钥**），用于图像理解与视频生成 |
 | `ZHIPUAI_BASE_URL` | 智谱 API 地址，默认 `https://open.bigmodel.cn/api/paas/v4` |
-| `EMBED_SERVER_URL` | 本地 BGE 向量服务地址，默认 `http://127.0.0.1:8100` |
+| `ZHIPUAI_TEXT_MODEL` | 智谱文本模型（分镜脚本等任务），默认 `glm-5.4` |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | DeepSeek 文本模型，用于注解、风格迁移、AI 助手、诗人对话、研习周报等 |
+| `EMBED_SERVER_URL` | 本地 BGE 向量服务地址，默认 `http://127.0.0.1:8100`；设 `off` 则不走向量检索 |
+| `VECTOR_STORE` | 设为 `off` 时不加载本地向量缓存，直接走关键词检索（无本地向量文件的云端部署适用） |
+| `ASR_BASE_URL` / `TTS_BASE_URL` | 本地语音识别 / 语音合成微服务地址，默认 `http://127.0.0.1:8101` / `http://127.0.0.1:8102` |
 | `AUTH_SECRET` | NextAuth 密钥，生产用 `openssl rand -base64 32` 生成 |
 | `SMTP_HOST` / `SMTP_PORT` | QQ 邮箱 SMTP 服务器，默认 `smtp.qq.com:465`（SSL） |
 | `SMTP_USER` / `SMTP_PASS` | QQ 邮箱地址与 **SMTP 授权码**（在 QQ 邮箱设置中生成，不是登录密码）；用于注册验证码与找回密码 |
 | `VIDEO_PROVIDER` / `LOCAL_VIDEO_URL` / `LOCAL_CPU_OFFLOAD` | 诗词动画视频后端：`cloud`（默认，智谱 CogVideoX-Flash）或 `local`（本地开源 CogVideoX-2B-I2V，需 GPU 与 `scripts/local_video_server.py`，本地地址默认 `http://127.0.0.1:8103`）；`LOCAL_CPU_OFFLOAD=1` 适配 8GB 显存。详见第五章「本地开源图生视频后端」 |
+| `ZHIPUAI_VIDEO_MODEL` / `LOCAL_VIDEO_MODEL` | 视频模型档位（`cogvideox-3` / `cogvideox-2` / `cogvideox-flash`）与本地模型 ID（默认 `cogvideox-2b-i2v`） |
 | `REDIS_URL` | （可选）Redis 地址，如 `redis://redis:6379`；配置后 AI 接口限流改为 Redis 共享滑动窗口，适用于多实例 / Serverless；留空或 `off` 则退回进程内内存窗口（仅单实例） |
 | `MCP_API_KEY` | （可选）MCP Server 外部访问密钥；配置后 Claude Desktop 等外部 Agent 可通过 `Authorization: Bearer` 直连 `/api/mcp` |
 | `AUTH_URL` / `AUTH_TRUST_HOST` | 应用地址与托管信任开关 |
